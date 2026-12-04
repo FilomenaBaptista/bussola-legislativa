@@ -1,0 +1,95 @@
+"""Testes do CLI (parser e orquestração, sem rede)."""
+
+from datetime import date
+
+import pytest
+
+from src import pipeline
+from src.config import Config
+from src.extract import client as cliente_mod
+from tests.fakes import FakeSessao, fixture, ok
+
+
+def cfg(tmp_path):
+    return Config(
+        api_base="http://x/api/v2",
+        janela_dias=7,
+        tipos_proposicao=("PL", "PEC"),
+        meses_despesas=2,
+        pausa_s=0,
+        raw_dir=tmp_path / "raw",
+        log_dir=tmp_path / "logs",
+        log_nivel="INFO",
+    )
+
+
+def test_parser_aceita_inicio_fim_force():
+    a = pipeline.construir_parser().parse_args(
+        [
+            "extract",
+            "--inicio",
+            "2026-11-27",
+            "--fim",
+            "2026-12-03",
+            "--force",
+            "--deputados-limite",
+            "5",
+        ]
+    )
+    assert (a.inicio, a.fim, a.force, a.deputados_limite) == (
+        date(2026, 11, 27),
+        date(2026, 12, 3),
+        True,
+        5,
+    )
+    assert a.recursos == list(pipeline.RECURSOS)
+
+
+def test_parser_recusa_data_invalida():
+    with pytest.raises(SystemExit):
+        pipeline.construir_parser().parse_args(["extract", "--inicio", "27/11/2026"])
+
+
+def test_extract_ponta_a_ponta_simulado(tmp_path, monkeypatch):
+    def rota(url, params, n):
+        if url.endswith("/proposicoes") and params["siglaTipo"] == "PEC":
+            return ok(fixture("vazio.json"))
+        if "/votacoes/" in url:
+            return ok(fixture("votacao_detalhe.json"))
+        if url.endswith("/deputados"):
+            return ok({"dados": [{"id": 7}, {"id": 9}], "links": []})
+        if url.endswith("/votacoes"):
+            return ok({"dados": [{"id": "1-1"}], "links": []})
+        return ok(fixture("vazio.json"))
+
+    sessao = FakeSessao(rota)
+    original = cliente_mod.ClienteCamara.__init__
+
+    def init(self, base, **kw):
+        original(self, base, **{**kw, "sessao": sessao, "dormir": lambda s: None})
+
+    monkeypatch.setattr(cliente_mod.ClienteCamara, "__init__", init)
+    args = pipeline.construir_parser().parse_args(
+        [
+            "extract",
+            "--inicio",
+            "2026-11-27",
+            "--fim",
+            "2026-12-03",
+            "--deputados-limite",
+            "1",
+        ]
+    )
+    assert pipeline.extrair(args, cfg(tmp_path)) == 0
+    urls = [u for u, _, _ in sessao.chamadas]
+    assert sum("/deputados/7/despesas" in u for u in urls) == 2  # 2 meses
+    assert not any("/deputados/9/despesas" in u for u in urls)  # limite=1
+    assert any(u.endswith("/votacoes/1-1") for u in urls)  # detalhe
+
+
+def test_janela_invalida_devolve_codigo_2(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "carregar_config", lambda: cfg(tmp_path))
+    monkeypatch.setattr(pipeline, "configurar_logging", lambda *a, **k: None)
+    assert (
+        pipeline.main(["extract", "--inicio", "2026-12-03", "--fim", "2026-11-27"]) == 2
+    )
