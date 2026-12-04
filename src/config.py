@@ -1,1 +1,66 @@
 """Configuração central: lê variáveis de ambiente (.env) via python-dotenv."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+RAIZ = Path(__file__).resolve().parents[1]
+
+API_BASE_PADRAO = "https://dadosabertos.camara.leg.br/api/v2"
+TIPOS_PROPOSICAO_PADRAO = "PL,PLP,PEC,PDL,MPV"
+
+
+@dataclass(frozen=True)
+class Config:
+    """Parâmetros do pipeline (todos vêm do ambiente, com valores por defeito)."""
+
+    api_base: str
+    janela_dias: int
+    tipos_proposicao: tuple[str, ...]
+    meses_despesas: int
+    pausa_s: float
+    raw_dir: Path
+    log_dir: Path
+    log_nivel: str
+
+
+def _inteiro(nome: str, padrao: int) -> int:
+    """Lê um inteiro positivo do ambiente."""
+    bruto = os.getenv(nome, str(padrao)).strip()
+    try:
+        valor = int(bruto)
+    except ValueError as erro:
+        raise ValueError(f"{nome} tem de ser um inteiro, recebido {bruto!r}") from erro
+    if valor < 1:
+        raise ValueError(f"{nome} tem de ser >= 1, recebido {valor}")
+    return valor
+
+
+def carregar_config() -> Config:
+    """Carrega o .env (se existir) e devolve a configuração."""
+    load_dotenv(RAIZ / ".env")
+    tipos = tuple(
+        t.strip().upper()
+        for t in os.getenv("TIPOS_PROPOSICAO", TIPOS_PROPOSICAO_PADRAO).split(",")
+        if t.strip()
+    )
+    if not tipos:
+        raise ValueError("TIPOS_PROPOSICAO não pode ficar vazio")
+    try:
+        pausa = float(os.getenv("API_PAUSA_S", "0.25"))
+    except ValueError as erro:
+        raise ValueError("API_PAUSA_S tem de ser um número") from erro
+    return Config(
+        api_base=os.getenv("CAMARA_API_BASE", API_BASE_PADRAO).rstrip("/"),
+        janela_dias=_inteiro("JANELA_DIAS", 7),
+        tipos_proposicao=tipos,
+        meses_despesas=_inteiro("MESES_DESPESAS", 2),
+        pausa_s=max(pausa, 0.0),
+        raw_dir=RAIZ / "data" / "raw",
+        log_dir=RAIZ / "data" / "logs",
+        log_nivel=os.getenv("LOG_NIVEL", "INFO").upper(),
+    )
