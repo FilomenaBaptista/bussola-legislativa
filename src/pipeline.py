@@ -53,7 +53,8 @@ def _linha(resumo: ep.Resumo, armazem: ArmazemRaw) -> str:
     return (
         f"{resumo.recurso:<17} registos={resumo.registos:<6} "
         f"gravadas={resumo.paginas_gravadas:<5} puladas={resumo.paginas_puladas:<5} "
-        f"ficheiros={resumo.ficheiros:<5} (em disco: {em_disco}) falhas={len(resumo.falhas)}"
+        f"ficheiros={resumo.ficheiros:<5} (em disco: {em_disco}) "
+        f"falhas={len(resumo.falhas)} ausentes(404)={len(resumo.ausentes)}"
     )
 
 

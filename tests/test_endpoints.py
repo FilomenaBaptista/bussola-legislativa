@@ -145,6 +145,21 @@ def test_detalhe_votacoes_um_ficheiro_por_id_e_retoma(tmp_path):
     assert resumo2.paginas_puladas == 2
 
 
+def test_detalhe_404_e_ausente_e_outros_4xx_sao_falha(tmp_path):
+    def rota(url, params, n):
+        if url.endswith("/a-1"):
+            return FakeResposta(404)
+        if url.endswith("/b-2"):
+            return FakeResposta(400)
+        return ok(fixture("votacao_detalhe.json"))
+
+    ctx, _ = montar(tmp_path, rota)
+    resumo = ep.extrair_detalhes_votacoes(ctx, ["a-1", "b-2", "c-3"], INICIO, FIM)
+    assert resumo.ausentes == ["a-1"]
+    assert len(resumo.falhas) == 1 and resumo.falhas[0].startswith("b-2")
+    assert resumo.paginas_gravadas == 1  # só c-3
+
+
 def test_meses_referencia():
     assert ep.meses_referencia(date(2026, 12, 3), 2) == [(2026, 11), (2026, 12)]
     assert ep.meses_referencia(date(2026, 1, 15), 2) == [(2025, 12), (2026, 1)]

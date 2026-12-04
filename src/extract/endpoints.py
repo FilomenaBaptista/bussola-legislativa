@@ -30,6 +30,9 @@ class Resumo:
     paginas_puladas: int = 0
     registos: int = 0
     falhas: list[str] = field(default_factory=list)
+    # pedidos que a API responde com 404 de forma persistente (lacuna conhecida,
+    # não é erro de rede): ficam registados, mas não contam como falha
+    ausentes: list[str] = field(default_factory=list)
 
     @property
     def ficheiros(self) -> int:
@@ -218,11 +221,25 @@ def extrair_detalhes_votacoes(
                 janela=f"{inicio}_{fim}_{vid}",
                 caminho=f"/votacoes/{vid}",
             )
+        except requests.HTTPError as erro:
+            if erro.response is not None and erro.response.status_code == 404:
+                resumo.ausentes.append(
+                    vid
+                )  # sem detalhe na API (ex.: mudança de regime)
+            else:
+                log.error("detalhe da votação %s falhou: %s", vid, erro)
+                resumo.falhas.append(f"{vid}: HTTPError")
         except ERROS_ITEM as erro:
             log.error("detalhe da votação %s falhou: %s", vid, erro)
             resumo.falhas.append(f"{vid}: {type(erro).__name__}")
         if i % PROGRESSO_A_CADA == 0:
             log.info("detalhes de votações: %d/%d", i, len(ids))
+    if resumo.ausentes:
+        log.warning(
+            "%d votações sem detalhe na API (404): %s",
+            len(resumo.ausentes),
+            ", ".join(resumo.ausentes),
+        )
     return resumo
 
 
