@@ -109,7 +109,7 @@ Quando houver vários agentes ou sessões, dividir assim:
 
 - A API devolve dados paginados: não assumir que a primeira página é tudo
 - Campos podem vir nulos ou com formatos de data diferentes entre endpoints
-- Despesas podem ter valores negativos (estornos/créditos): tratar explicitamente
+- `despesas.valorLiquido` vem **negativo** na maioria das linhas (anomalia conhecida, `spec.md` §17): guardar como vem, sem `CHECK`; a validação é `valor_documento > 0`
 - Ementas curtas ou genéricas dão classificações fracas → usar limiar e tema "Outros"
 - O cron "06h" é hora de Brasília (`America/Sao_Paulo`); configurar timezone no n8n
 - Exportação do n8n pode conter IDs de credenciais: rever antes de commit
