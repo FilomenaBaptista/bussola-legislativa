@@ -1,7 +1,7 @@
 # SPEC — Especificação Técnica
 
 > Complementa o `prd.md`. O PRD diz **o quê** e **porquê**; este documento diz **como**.
-> Nomes de campos da API devem ser confirmados na Etapa 1 (exploração) antes de fixar o schema.
+> Nomes de campos da API confirmados na Etapa 1 (`notebooks/01_exploracao_api.ipynb`, janela 2026-11-27 → 2026-12-03). Ver §17 (anomalias conhecidas).
 
 ## 1. Stack
 
@@ -11,7 +11,7 @@
 | HTTP | `requests` | Simples, suficiente para a API |
 | Transformação | `pandas` | Validação e normalização de JSON |
 | Banco | PostgreSQL (Supabase) | Gerido, plano gratuito, `pgvector` incluído |
-| ORM/driver | SQLAlchemy + `psycopg2-binary` | Upserts e carga em lote |
+| Driver | `psycopg2-binary` direto (`execute_values` + `ON CONFLICT`) | Sem SQLAlchemy: a extensão Cython dele é bloqueada pela política de aplicações do Windows da autora; carga em lote é simples com psycopg2 |
 | IA | OpenAI `text-embedding-3-small` | Barato, 1536 dimensões |
 | Orquestração | n8n | Agendamento e alertas |
 | Config | `python-dotenv` | Segredos fora do código |
@@ -46,7 +46,7 @@
 bussola-publica/
 ├── README.md
 ├── AGENTS.md
-├── requirements.txt
+├── requirements.txt              # sem sqlalchemy
 ├── .env.example
 ├── .gitignore
 ├── Makefile
@@ -76,7 +76,7 @@ bussola-publica/
 │   │   ├── normalize.py
 │   │   └── validate.py
 │   ├── load/
-│   │   └── postgres.py           # engine + upserts
+│   │   └── postgres.py           # ligação psycopg2 + upserts
 │   ├── ai/
 │   │   ├── embeddings.py
 │   │   └── classify.py
@@ -112,15 +112,26 @@ def paginar(session, url, params):
         params["pagina"] += 1
 ```
 
-### 4.3 Endpoints e parâmetros (a validar)
+### 4.3 Endpoints e parâmetros (confirmados na Etapa 1)
 
 | Recurso | Endpoint | Filtros principais |
 |---|---|---|
-| Partidos | `/partidos` | — |
-| Deputados | `/deputados` | `siglaPartido`, `idLegislatura` |
-| Proposições | `/proposicoes` | `dataApresentacaoInicio`, `dataApresentacaoFim`, `siglaTipo`, `ordem`, `ordenarPor` |
-| Votações | `/votacoes` | `dataInicio`, `dataFim` |
+| Partidos | `/partidos` | — (21 registos, 1 página) |
+| Deputados | `/deputados` | `siglaPartido`, `idLegislatura` (513 registos, 6 páginas; só a legislatura 57) |
+| Proposições | `/proposicoes` | `dataApresentacaoInicio`, `dataApresentacaoFim` (**fim inclusivo**), `siglaTipo`, `ordem`, `ordenarPor` |
+| Votações | `/votacoes` | `dataInicio`, `dataFim` (**fim exclusivo**) |
+| Votação (detalhe) | `/votacoes/{id}` | devolve `proposicoesAfetadas` (relação N:N) |
 | Despesas | `/deputados/{id}/despesas` | `ano`, `mes` |
+
+**Escopo de proposições (v1):** extrair só `siglaTipo` ∈ {`PL`, `PLP`, `PEC`, `PDL`, `MPV`}, com o filtro `siglaTipo` **no servidor** (uma chamada paginada por tipo). Na janela de 7 dias estes tipos são 168 de 1757 proposições (9,6%); o resto é procedimental (RPD, PRL, PAR, DOC, SBT…) e não é classificado nem guardado. A lista vive em configuração (`TIPOS_PROPOSICAO`).
+
+**Armadilhas confirmadas:**
+
+- `dataFim` de `/votacoes` é **exclusivo**: `02→02` devolve vazio. O extrator envia `fim + 1 dia`. Em `/proposicoes` o fim é inclusivo (não somar).
+- `/votacoes/{id}/votos` rejeita o parâmetro `itens` (HTTP 400) e veio vazio na amostra → votos nominais ficam fora da v1.
+- Detalhe de votação: ~393 chamadas extra por semana (ver §6, `votacoes_proposicoes`).
+- Despesas: uma chamada por deputado e por mês (513/mês). **Limitar a 1–2 meses** de referência na v1.
+- Observado um `ReadTimeout` de 30 s numa execução → o retry do §4.1 é necessário, não opcional.
 
 ### 4.4 Raw
 
@@ -133,7 +144,8 @@ def paginar(session, url, params):
 
 - Janela = `[max(data_ingerida) - 2 dias, hoje]` (sobreposição para apanhar atualizações)
 - Upsert resolve duplicados
-- Primeira execução: 7 dias → depois 30
+- Primeira execução: 7 dias → depois 30 (proposições e votações). Despesas: 1–2 meses de referência, não 30 dias
+- Datas da API sem fuso são interpretadas como `America/Sao_Paulo` (ver §5.1)
 
 ## 5. Transformação e validação
 
@@ -142,16 +154,21 @@ def paginar(session, url, params):
 - `pd.json_normalize` com `sep="_"`
 - Renomear colunas para `snake_case` em português
 - Converter datas (`pd.to_datetime(..., errors="coerce")`) e valores (`pd.to_numeric`)
+- **Fuso:** `dataApresentacao` (`2026-11-27T07:33`, 16 caracteres) e `dataDocumento` (19 caracteres) vêm **sem fuso**; localizar em `America/Sao_Paulo` (`tz_localize`) e só então gravar em `TIMESTAMPTZ`. `votacoes.data` é só data
+- `deputados.partido_id`: extrair de `uriPartido` com `/partidos/(\d+)` (a API não devolve o id) e validar contra `partidos`
+- `votacoes.aprovacao` vem como float com NaN → converter para `Int64` (nulável)
+- `despesas.ano` e `despesas.mes` vêm do **pedido** (mês de referência), não de `dataDocumento` (27% dos documentos têm data fora do mês)
 
 ### 5.2 Regras de qualidade
 
 | Regra | Aplicação | Ação se falhar |
 |---|---|---|
 | Chave primária não nula | todas | quarentena |
-| Campos obrigatórios não nulos | `ementa`, `data_apresentacao` (proposições) | quarentena |
+| Campos obrigatórios não nulos | `ementa`, `data_apresentacao` (proposições); **string vazia ou só espaços conta como nula** (15 casos na amostra) | quarentena |
 | Data em intervalo válido | `2019-01-01 ≤ data ≤ hoje` | quarentena |
-| Valor monetário positivo | `despesas.valor_liquido > 0` (créditos/estornos tratados à parte) | quarentena |
-| Duplicados | por chave natural | manter o mais recente |
+| Valor monetário positivo | `despesas.valor_documento > 0` (**não** se valida `valor_liquido`, ver §17) | quarentena |
+| `cod_documento` utilizável | `despesas.cod_documento` não vazio e ≠ `'0'` (3 em 159 na amostra) | quarentena |
+| Duplicados | proposições/votações/deputados/partidos por **`id`**; despesas por `(deputado_id, cod_documento)`. **Não** usar `(tipo, numero, ano)`: `ano = 0` em 67% das proposições da API | manter o mais recente |
 | Integridade referencial | `deputado_id`, `partido_id` existem na dimensão | quarentena |
 
 - Cada execução gera um resumo: lidos / válidos / quarentena / duplicados, gravado em `ingestao_log`
@@ -195,9 +212,9 @@ CREATE TABLE proposicoes (
     id                 INTEGER PRIMARY KEY,
     sigla_tipo         TEXT NOT NULL,
     numero             INTEGER,
-    ano                INTEGER,
-    ementa             TEXT NOT NULL,
-    data_apresentacao  TIMESTAMPTZ NOT NULL,
+    ano                INTEGER,                 -- pode ser 0 na API; não faz parte da chave
+    ementa             TEXT NOT NULL CHECK (btrim(ementa) <> ''),
+    data_apresentacao  TIMESTAMPTZ NOT NULL,    -- API sem fuso → America/Sao_Paulo
     uri                TEXT,
     -- camada de IA
     tema_id            INTEGER REFERENCES temas(id),
@@ -214,21 +231,30 @@ CREATE TABLE votacoes (
     descricao        TEXT,
     aprovacao        SMALLINT,              -- 1 aprovada / 0 rejeitada / NULL
     sigla_orgao      TEXT,
-    proposicao_id    INTEGER REFERENCES proposicoes(id),
     uri              TEXT
+);
+
+-- N:N: uma votação afeta várias proposições. SEM FK para proposicoes: as votações
+-- referem proposições antigas (só 17 de 116 objetos estavam nas proposições da janela).
+CREATE TABLE votacoes_proposicoes (
+    votacao_id       TEXT NOT NULL REFERENCES votacoes(id),
+    proposicao_id    INTEGER NOT NULL,
+    PRIMARY KEY (votacao_id, proposicao_id)
 );
 
 CREATE TABLE despesas (
     id               BIGSERIAL PRIMARY KEY,
     deputado_id      INTEGER NOT NULL REFERENCES deputados(id),
-    ano              SMALLINT NOT NULL,
+    ano              SMALLINT NOT NULL,         -- mês de referência do pedido
     mes              SMALLINT NOT NULL,
     tipo_despesa     TEXT,
     fornecedor       TEXT,
-    cnpj_cpf         TEXT,
-    data_documento   DATE,
-    valor_liquido    NUMERIC(14,2) NOT NULL CHECK (valor_liquido > 0),
-    cod_documento    TEXT,
+    cnpj_cpf         TEXT,                      -- 14 dígitos (CNPJ) ou 11 (CPF)
+    data_documento   DATE,                      -- pode ser nula e cair fora do mês de referência
+    valor_documento  NUMERIC(14,2) NOT NULL,    -- validado: > 0
+    valor_glosa      NUMERIC(14,2),
+    valor_liquido    NUMERIC(14,2),             -- como vem da API; sem CHECK (ver §17)
+    cod_documento    TEXT NOT NULL,
     UNIQUE (deputado_id, cod_documento)
 );
 
@@ -250,13 +276,14 @@ CREATE TABLE ingestao_log (
 );
 ```
 
-> **Nota:** `votacoes` pode ligar-se a várias proposições; se a exploração mostrar relação N:N, criar `votacoes_proposicoes`. Se for incluir votos individuais, adicionar `votos(votacao_id, deputado_id, tipo_voto)`.
+> **Nota:** a relação votação↔proposição é N:N (confirmado na Etapa 1). Votos individuais ficam fora da v1; se entrarem, adicionar `votos(votacao_id, deputado_id, tipo_voto)`.
 
 ### Relacionamentos
 
 ```
 partidos 1───N deputados 1───N despesas
-temas    1───N proposicoes 1───N votacoes
+temas    1───N proposicoes
+votacoes N───N proposicoes   (via votacoes_proposicoes, sem FK)
 ```
 
 ### Índices
@@ -271,10 +298,11 @@ CREATE INDEX idx_despesas_dep    ON despesas (deputado_id, ano, mes);
 
 ## 7. Carga
 
-- `INSERT ... ON CONFLICT (id) DO UPDATE` via SQLAlchemy (`insert().on_conflict_do_update`)
-- Carga em lotes (ex.: 500 linhas) numa transação por lote
-- Ordem: `partidos` → `deputados` → `temas` → `proposicoes` → `votacoes` → `despesas`
-- Ligação ao Supabase via connection string (pooler) em `DATABASE_URL`
+- `psycopg2` direto: `psycopg2.extras.execute_values` com `INSERT ... ON CONFLICT (chave) DO UPDATE SET ...` (SQL parametrizado, nunca concatenado)
+- Carga em lotes (ex.: 500 linhas, `page_size=500`) numa transação por lote (`with conn:`)
+- Chaves de conflito: `id` (partidos, deputados, proposicoes, votacoes), `(votacao_id, proposicao_id)` (`votacoes_proposicoes`, `DO NOTHING`), `(deputado_id, cod_documento)` (despesas)
+- Ordem: `partidos` → `deputados` → `temas` → `proposicoes` → `votacoes` → `votacoes_proposicoes` → `despesas`
+- Ligação ao Supabase via connection string (pooler) em `DATABASE_URL`, formato libpq: `postgresql://user:password@host:5432/postgres`
 
 ## 8. Camada de IA (Caminho A — embeddings)
 
@@ -365,11 +393,13 @@ Segunda-feira, query top 5 da semana (por tema crítico e score) → email forma
 ## 10. Variáveis de ambiente (`.env.example`)
 
 ```
-DATABASE_URL=postgresql+psycopg2://user:password@host:5432/postgres
+DATABASE_URL=postgresql://user:password@host:5432/postgres
 OPENAI_API_KEY=sk-...
 OPENAI_EMBEDDING_MODEL=text-embedding-3-small
 CAMARA_API_BASE=https://dadosabertos.camara.leg.br/api/v2
 JANELA_DIAS=7
+TIPOS_PROPOSICAO=PL,PLP,PEC,PDL,MPV
+MESES_DESPESAS=2
 LIMIAR_SIMILARIDADE=0.30
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
@@ -389,7 +419,7 @@ python -m src.pipeline run       --incremental      # tudo em sequência
 
 | Teste | O que verifica |
 |---|---|
-| `test_validate.py` | Regras de qualidade com fixtures (nulos, datas fora do range, valores negativos, duplicados) |
+| `test_validate.py` | Regras de qualidade com fixtures (nulos, ementa vazia, datas fora do range, `valor_documento <= 0`, `cod_documento` vazio/`'0'`, duplicados por `id`) |
 | `test_classify.py` | Cosseno e atribuição com vetores sintéticos; limiar → "Outros" |
 | Smoke test | Pipeline em janela de 1 dia contra banco de teste |
 
@@ -411,7 +441,7 @@ JOIN temas t ON t.id = p.tema_id
 GROUP BY 1, 2;
 
 CREATE VIEW vw_top_despesas_deputado AS
-SELECT d.nome, sum(x.valor_liquido) AS total
+SELECT d.nome, sum(x.valor_documento) AS total   -- valor_liquido tem sinal anómalo (§17)
 FROM despesas x
 JOIN deputados d ON d.id = x.deputado_id
 GROUP BY d.nome;
@@ -431,7 +461,7 @@ FROM proposicoes;
 
 ## 16. Checklist de implementação
 
-- [ ] Notebook de exploração com decisão de campos
+- [x] Notebook de exploração com decisão de campos
 - [ ] Cliente HTTP com paginação e retry
 - [ ] Raw JSON a ser guardado
 - [ ] Normalização e validações com quarentena
@@ -444,3 +474,22 @@ FROM proposicoes;
 - [ ] Backfill até 30 dias
 - [ ] README com diagrama, modelo, decisões, prompts e prints
 - [ ] Apresentação de 6 slides
+
+## 17. Anomalias conhecidas da API e melhorias futuras
+
+### Anomalia: `valorLiquido` negativo nas despesas
+
+- Na Etapa 1, 151 de 159 linhas (2026-10) vieram com `valorLiquido < 0` e `valorDocumento > 0`. Nas negativas, `valorLiquido == -(valorDocumento - valorGlosa)` em 100% dos casos.
+- O padrão repete-se em 2025-03, 2026-03, 2026-09 e 2026-11 (5 deputados cada): quase todas as despesas regulares vêm negativas.
+- **Não sabemos se é convenção da API ou sinal invertido.** Decisão: guardar `valor_documento`, `valor_glosa` e `valor_liquido` como vêm, sem `CHECK` em `valor_liquido`; validar apenas `valor_documento > 0`; indicadores usam `valor_documento`.
+- Um `CHECK (valor_liquido > 0)` rejeitaria ~95% dos dados. Reabrir a interpretação se algum indicador precisar do líquido.
+
+### Outras limitações observadas
+
+- `/deputados` devolve só a legislatura 57 (513): despesas de ex-deputados não são cobertas.
+- Votações da janela de 7 dias concentraram-se num único dia (2026-12-02); não assumir distribuição uniforme.
+
+### Melhoria futura (fora da v1)
+
+- `/proposicoes/{id}/temas` devolve os **temas oficiais** da Câmara (2–3 por PL, ex.: "Educação", "Defesa e Segurança"). Poderiam servir de referência para a avaliação da §8.4 em vez de, ou além de, rotular 50 à mão. Custa 1 chamada por proposição e a taxonomia deles difere da nossa.
+- `keywords` no detalhe da proposição (1 chamada cada) podem reforçar ementas curtas.

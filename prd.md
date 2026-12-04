@@ -19,8 +19,8 @@ Dois analistas leem o site da Câmara manualmente para montar um relatório sema
 
 | # | Objetivo | Métrica de sucesso |
 |---|---|---|
-| O1 | Centralizar dados legislativos numa base única | ≥ 30 dias de dados em Postgres na nuvem |
-| O2 | Classificar proposições com taxonomia única | 100% das proposições do período com `tema` e `similaridade` |
+| O1 | Centralizar dados legislativos numa base única | ≥ 30 dias de proposições e votações em Postgres na nuvem (despesas: 1–2 meses) |
+| O2 | Classificar proposições substantivas (PL, PLP, PEC, PDL, MPV) com taxonomia única | 100% das proposições substantivas do período com `tema` e `similaridade` |
 | O3 | Eliminar dependência da memória do analista | Workflow n8n a correr diariamente sem intervenção |
 | O4 | Medir indicadores de atividade legislativa | Queries/views prontas: proposições por tema/semana, partido, deputado |
 | O5 | Entregar valor demonstrável | Alerta Telegram e/ou email semanal já com o tema incluído |
@@ -28,6 +28,9 @@ Dois analistas leem o site da Câmara manualmente para montar um relatório sema
 ### Não-objetivos (v1)
 
 - Histórico completo de anos anteriores (começar com 7 → 30 dias)
+- Proposições procedimentais (RPD, PRL, PAR, DOC, SBT, requerimentos, emendas…): ~90% do volume da API, não são extraídas nem classificadas
+- Votos nominais individuais (`/votacoes/{id}/votos`)
+- Despesas além de 1–2 meses de referência
 - Dashboard web completo (opcional/bónus)
 - Análise de texto integral das proposições (v1 usa a ementa)
 - Previsão de aprovação de projetos
@@ -53,18 +56,18 @@ Dois analistas leem o site da Câmara manualmente para montar um relatório sema
 ## 6. Requisitos funcionais
 
 ### Extração
-- **RF01** Consumir `/deputados`, `/partidos`, `/proposicoes`, `/votacoes` e `/deputados/{id}/despesas`.
+- **RF01** Consumir `/deputados`, `/partidos`, `/proposicoes` (só `siglaTipo` ∈ PL, PLP, PEC, PDL, MPV, filtrado no servidor), `/votacoes` (+ `/votacoes/{id}` para a relação com proposições) e `/deputados/{id}/despesas` (1–2 meses).
 - **RF02** Tratar paginação até esgotar os resultados.
 - **RF03** Tratar timeout/erros HTTP com `try/except` e *retry*.
 - **RF04** Guardar o JSON bruto em disco (`data/raw/`) antes de qualquer transformação.
-- **RF05** Suportar janela de datas configurável (7 → 30 dias) e modo incremental.
+- **RF05** Suportar janela de datas configurável (7 → 30 dias) e modo incremental. Datas da API sem fuso são tratadas como `America/Sao_Paulo`.
 
 ### Transformação e carga
 - **RF06** Normalizar JSON em DataFrames (`json_normalize`).
-- **RF07** Validar: campos obrigatórios não nulos, datas num intervalo válido, valores monetários positivos, deduplicação.
+- **RF07** Validar: campos obrigatórios não nulos (ementa vazia conta como nula), datas num intervalo válido, `despesas.valor_documento > 0`, deduplicação por `id`. `valorLiquido` negativo é anomalia conhecida da API e não é validado (spec §17).
 - **RF08** Registos inválidos vão para quarentena/relatório de qualidade (não são descartados em silêncio).
 - **RF09** Carregar no PostgreSQL com *upsert* (idempotente).
-- **RF10** Modelo: fatos `proposicoes`, `votacoes`, `despesas`; dimensões `deputados`, `partidos`, `temas`.
+- **RF10** Modelo: fatos `proposicoes`, `votacoes`, `despesas` (+ `votacoes_proposicoes`, N:N); dimensões `deputados`, `partidos`, `temas`.
 
 ### IA
 - **RF11** Gerar embedding da ementa de cada proposição (`text-embedding-3-small`).
@@ -101,7 +104,7 @@ Saúde · Tributário · Trabalho e Previdência · Tecnologia e IA · Meio Ambi
 - Proposições por tipo (PL, PEC, MPV, PLP, ...)
 - Partidos com mais votações/participação
 - Deputados mais ativos (autoria de proposições)
-- Top despesas da cota parlamentar por categoria/deputado
+- Top despesas da cota parlamentar por categoria/deputado (sobre `valor_documento`)
 - Cobertura da classificação (% classificadas) e custo médio por proposição
 
 ## 10. Plano por fases
@@ -131,8 +134,8 @@ Saúde · Tributário · Trabalho e Previdência · Tecnologia e IA · Meio Ambi
 ## 12. Critérios de aceitação (Definition of Done)
 
 - [ ] Pipeline corre do início ao fim com um único comando
-- [ ] ≥ 30 dias de dados no Postgres na nuvem, link de leitura no README
-- [ ] 100% das proposições do período com tema atribuído
+- [ ] ≥ 30 dias de proposições e votações no Postgres na nuvem (despesas: 1–2 meses), link de leitura no README
+- [ ] 100% das proposições **substantivas** (PL, PLP, PEC, PDL, MPV) do período com tema atribuído
 - [ ] Workflow n8n exportado e com print de execução bem-sucedida
 - [ ] Alerta/email mostra o tema da proposição
 - [ ] README com problema, diagrama, modelo de dados, decisões, prompts e prints
