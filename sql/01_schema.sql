@@ -1,0 +1,1 @@
+-- Schema (fonte de verdade do modelo). Preencher após a Etapa 1.

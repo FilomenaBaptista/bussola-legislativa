@@ -1,0 +1,10 @@
+requests
+pandas
+sqlalchemy
+psycopg2-binary
+python-dotenv
+openai
+numpy
+pytest
+ruff
+jupyter

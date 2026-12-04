@@ -1,0 +1,15 @@
+# Taxonomia de temas v1 (prd.md §8).
+# TODO: escrever a descrição (1-2 frases) de cada tema e marcar os críticos.
+temas:
+  - {nome: "Saúde", descricao: "", critico: false}
+  - {nome: "Tributário", descricao: "", critico: false}
+  - {nome: "Trabalho e Previdência", descricao: "", critico: false}
+  - {nome: "Tecnologia e IA", descricao: "", critico: false}
+  - {nome: "Meio Ambiente", descricao: "", critico: false}
+  - {nome: "Educação", descricao: "", critico: false}
+  - {nome: "Segurança Pública", descricao: "", critico: false}
+  - {nome: "Economia e Finanças", descricao: "", critico: false}
+  - {nome: "Infraestrutura e Saneamento", descricao: "", critico: false}
+  - {nome: "Agronegócio", descricao: "", critico: false}
+  - {nome: "Direitos e Cidadania", descricao: "", critico: false}
+  - {nome: "Outros", descricao: "", critico: false}
