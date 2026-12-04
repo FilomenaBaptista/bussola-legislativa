@@ -1,0 +1,1 @@
+{"dados": [{"id": 1}, {"id": 2}], "links": [{"rel": "self", "href": "http://x/api/v2/recurso?pagina=1"}, {"rel": "next", "href": "http://x/api/v2/recurso?pagina=2"}, {"rel": "last", "href": "http://x/api/v2/recurso?pagina=2"}]}
