@@ -306,6 +306,34 @@ def gravar_embeddings_temas(conn, atualizacoes: list[tuple[int, str, str]]) -> i
     return len(atualizacoes)
 
 
+def parse_vetor(texto: str) -> list[float]:
+    """'[0.1,0.2]' (formato do pgvector) -> lista de floats."""
+    return [float(x) for x in texto.strip().strip("[]").split(",") if x.strip()]
+
+
+def ler_embeddings_temas(conn) -> list[dict[str, Any]]:
+    """Temas com o vetor já gravado (id, nome, vetor). Falha se algum não tiver."""
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT id, nome, embedding::text FROM temas ORDER BY id")
+        linhas = cur.fetchall()
+    sem = [n for _, n, e in linhas if e is None]
+    if sem:
+        raise ValueError(f"temas sem embedding: {', '.join(sem)} (corra `embed-temas`)")
+    return [{"id": i, "nome": n, "vetor": parse_vetor(e)} for i, n, e in linhas]
+
+
+def ler_proposicoes_pendentes(conn, limite: int) -> list[dict[str, Any]]:
+    """Proposições sem tema. A ordem por md5(id) é estável e espalha os tipos,
+    em vez de apanhar só os ids mais antigos."""
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, sigla_tipo, ementa FROM proposicoes WHERE tema_id IS NULL "
+            "ORDER BY md5(id::text) LIMIT %s",
+            (limite,),
+        )
+        return [{"id": i, "sigla_tipo": t, "ementa": e} for i, t, e in cur.fetchall()]
+
+
 def aplicar_sql(conn, pasta: Path) -> list[str]:
     """Aplica `sql/NN_*.sql` por ordem de nome, um ficheiro por transação.
 

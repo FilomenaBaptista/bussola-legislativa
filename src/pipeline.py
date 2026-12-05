@@ -9,6 +9,9 @@ import sys
 import time
 from datetime import UTC, date, datetime, timedelta
 
+import numpy as np
+
+from src.ai import classify as cls
 from src.ai import embeddings as emb
 from src.config import Config, carregar_config
 from src.extract import endpoints as ep
@@ -20,6 +23,7 @@ from src.transform.executar import executar_transform
 
 log = logging.getLogger("pipeline")
 
+MAX_CARACTERES_EMENTA = 8000  # < 8191 tokens do modelo, com folga
 RECURSOS = ("partidos", "deputados", "proposicoes", "votacoes", "despesas")
 
 
@@ -74,6 +78,17 @@ def construir_parser() -> argparse.ArgumentParser:
         "--simular",
         action="store_true",
         help="mostra o que seria calculado, sem chamar a API nem gravar",
+    )
+    cl = sub.add_parser(
+        "classify",
+        help="classifica proposições por tema (por agora só o TESTE com --limite)",
+    )
+    cl.add_argument(
+        "--limite",
+        type=int,
+        required=True,
+        metavar="N",
+        help="nº de proposições (teste de custo: mostra top-3 e custo, não grava)",
     )
     sub.add_parser("load", help="carrega data/processado/ e temas.yaml no Postgres")
     return parser
@@ -296,6 +311,74 @@ def embeber_temas(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def classificar_teste(args: argparse.Namespace, cfg: Config) -> int:
+    """TESTE de custo (AGENTS.md regra 4): embebe N ementas, mostra tokens, custo e o
+    top-3 de temas por ementa. Não grava nada em proposicoes."""
+    if args.limite < 1:
+        raise ValueError("--limite tem de ser >= 1")
+    conn = pg.conectar(cfg.database_url)
+    iniciado = datetime.now(UTC)
+    try:
+        temas = pg.ler_embeddings_temas(conn)
+        props = pg.ler_proposicoes_pendentes(conn, args.limite)
+        if not props:
+            log.info("sem proposições pendentes (tema_id nulo)")
+            return 0
+        textos = [
+            emb.normalizar_texto(p["ementa"])[:MAX_CARACTERES_EMENTA] for p in props
+        ]
+        cliente = emb.ClienteEmbeddings(cfg.openai_api_key, cfg.modelo_embedding)
+        lote = cliente.gerar(textos)
+        sim = cls.similaridades(
+            np.array(lote.vetores), np.array([t["vetor"] for t in temas])
+        )
+        idx, scores = cls.top_k(sim, 3)
+        log.info("--- TESTE com %d ementas (nada é gravado) ---", len(props))
+        for i, p in enumerate(props):
+            tops = " | ".join(
+                f"{temas[j]['nome']} {s:.3f}"
+                for j, s in zip(idx[i], scores[i], strict=True)
+            )
+            log.info(
+                "[%s %s] %s",
+                p["sigla_tipo"],
+                p["id"],
+                p["ementa"][:120].replace("\n", " "),
+            )
+            log.info("      top-3: %s", tops)
+        custo = emb.custo_usd(lote.tokens, cfg.preco_embedding_usd_milhao)
+        log.info(
+            "tokens=%d (%.1f por ementa) | preço=US$ %.4f/1M | custo do teste=US$ %.6f",
+            lote.tokens,
+            lote.tokens / len(props),
+            cfg.preco_embedding_usd_milhao,
+            custo,
+        )
+        pg.registar_log(
+            conn,
+            etapa="classify",
+            recurso="proposicoes_teste",
+            janela_inicio=None,
+            janela_fim=None,
+            lidos=len(props),
+            validos=len(props),
+            quarentena=0,
+            custo_usd=round(custo, 6),
+            estado="ok",
+            mensagem=json.dumps(
+                {
+                    "modelo": cfg.modelo_embedding,
+                    "tokens": lote.tokens,
+                    "gravado": False,
+                }
+            ),
+            iniciado_em=iniciado,
+        )
+    finally:
+        conn.close()
+    return 0
+
+
 def carregar(cfg: Config) -> int:
     """Carrega o processado no Postgres (upsert) e mostra as contagens por tabela."""
     conn = pg.conectar(cfg.database_url)
@@ -352,6 +435,8 @@ def main(argv: list[str] | None = None) -> int:
             return inicializar_db(cfg)
         if args.comando == "embed-temas":
             return embeber_temas(args, cfg)
+        if args.comando == "classify":
+            return classificar_teste(args, cfg)
         if args.comando == "load":
             return carregar(cfg)
     except (
