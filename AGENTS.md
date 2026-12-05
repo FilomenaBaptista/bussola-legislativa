@@ -35,9 +35,9 @@ python -m src.pipeline classify  --limite 10
 python -m src.pipeline run --incremental
 
 # Qualidade
-pytest -q
-ruff check .
-ruff format .
+python -m pytest -q
+python -m ruff check .
+python -m ruff format .
 ```
 
 ## 4. Estrutura e responsabilidades
@@ -92,7 +92,7 @@ Quando houver vários agentes ou sessões, dividir assim:
 1. Ler `contexto.md`, `prd.md` e `spec.md`; confirmar o requisito atendido pela tarefa
 2. Propor o plano em poucos passos antes de implementar mudanças grandes
 3. Implementar de forma incremental, com testes onde houver regra de negócio
-4. Executar `pytest` e `ruff` antes de dar a tarefa como concluída
+4. Executar `python -m pytest` e `python -m ruff` antes de dar a tarefa como concluída
 5. Resumir: o que mudou, como foi testado, o que falta e riscos
 6. Se algo for ambíguo (campo da API, regra de negócio, tema), **perguntar** em vez de assumir
 

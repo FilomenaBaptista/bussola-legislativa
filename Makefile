@@ -6,7 +6,7 @@ test:
 	$(PY) -m pytest -q
 
 lint:
-	ruff check .
+	$(PY) -m ruff check .
 
 fmt:
-	ruff format .
+	$(PY) -m ruff format .
