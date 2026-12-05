@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from src import incremental as inc
 from src.ai import avaliacao as av
 from src.ai import classify as cls
 from src.ai import embeddings as emb
@@ -71,7 +72,8 @@ def construir_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser(
-        "init-db", help="aplica sql/01..06 (idempotente: IF NOT EXISTS, sem DROP)"
+        "init-db",
+        help="aplica sql/*.sql por ordem (idempotente: IF NOT EXISTS, sem DROP)",
     )
     et = sub.add_parser(
         "embed-temas",
@@ -147,6 +149,26 @@ def construir_parser() -> argparse.ArgumentParser:
         "--sobrescrever", action="store_true", help="substitui um CSV existente"
     )
     sub.add_parser("load", help="carrega data/processado/ e temas.yaml no Postgres")
+
+    run = sub.add_parser(
+        "run", help="rotina diária: extract, transform, load e classify (idempotente)"
+    )
+    run.add_argument(
+        "--incremental",
+        action="store_true",
+        required=True,
+        help="janela = última carga (ingestao_log) - 2 dias até hoje (máx. 31); 1.ª vez: 7 dias",
+    )
+    run.add_argument(
+        "--despesas",
+        action="store_true",
+        help="inclui as despesas (por defeito só no dia 1 do mês)",
+    )
+
+    ma = sub.add_parser(
+        "marcar-alertadas", help="preenche alertado_em nas proposições já alertadas"
+    )
+    ma.add_argument("--ids", type=int, nargs="+", required=True, metavar="ID")
     return parser
 
 
@@ -162,6 +184,10 @@ def _linha(resumo: ep.Resumo, armazem: ArmazemRaw) -> str:
 
 def extrair(args: argparse.Namespace, cfg: Config) -> int:
     """Executa a extração. Devolve 0 se tudo correu bem, 1 se houve falhas."""
+    return _extrair(args, cfg)[0]
+
+
+def _extrair(args: argparse.Namespace, cfg: Config) -> tuple[int, list[ep.Resumo]]:
     fim = args.fim or date.today()
     inicio = args.inicio or fim - timedelta(days=cfg.janela_dias - 1)
     ep.validar_janela(inicio, fim)
@@ -235,13 +261,18 @@ def extrair(args: argparse.Namespace, cfg: Config) -> int:
         total_falhas,
         time.monotonic() - t0,
     )
-    return 1 if total_falhas else 0
+    return (1 if total_falhas else 0), resumos
 
 
 def transformar(args: argparse.Namespace, cfg: Config) -> int:
     """Raw -> processado + quarentena; regista as contagens em ingestao_log."""
     fim = args.fim or date.today()
     inicio = args.inicio or fim - timedelta(days=cfg.janela_dias - 1)
+    _transformar(inicio, fim, cfg, args.sem_db)
+    return 0
+
+
+def _transformar(inicio: date, fim: date, cfg: Config, sem_db: bool) -> list:
     ep.validar_janela(inicio, fim)
     log.info("transform %s -> %s", inicio, fim)
     iniciado = datetime.now(UTC)
@@ -264,14 +295,14 @@ def transformar(args: argparse.Namespace, cfg: Config) -> int:
         for motivo, n in sorted(r.motivos.items()):
             log.info("%-21s %-40s %d", r.recurso, motivo, n)
 
-    if args.sem_db:
+    if sem_db:
         log.info("--sem-db: ingestao_log não atualizado")
-        return 0
+        return resumos
     try:
         conn = pg.conectar(cfg.database_url)
     except pg.ErroLigacao as erro:
         log.warning("ingestao_log não atualizado: %s", erro)
-        return 0
+        return resumos
     try:
         for r in resumos:
             pg.registar_log(
@@ -294,7 +325,7 @@ def transformar(args: argparse.Namespace, cfg: Config) -> int:
         log.warning("ingestao_log não atualizado: %s", pg._mensagem_erro(erro))
     finally:
         conn.close()
-    return 0
+    return resumos
 
 
 def inicializar_db(cfg: Config) -> int:
@@ -429,9 +460,15 @@ def classificar_teste(args: argparse.Namespace, cfg: Config) -> int:
 
 
 def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
+    classificar_pendentes(args.lote, cfg)
+    return 0
+
+
+def classificar_pendentes(lote: int, cfg: Config) -> dict:
     """Classifica todas as proposições sem tema, em lotes. SEM limiar: grava sempre o
-    tema de maior score (e a margem para o 2.º). Retomável: só vê `tema_id IS NULL`."""
-    if args.lote < 1:
+    tema de maior score (e a margem para o 2.º). Retomável: só vê `tema_id IS NULL`.
+    Devolve {classificadas, tokens, custo_usd}."""
+    if lote < 1:
         raise ValueError("--lote tem de ser >= 1")
     lig = pg.LigacaoResiliente(cfg.database_url)
     iniciado = datetime.now(UTC)
@@ -442,7 +479,7 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
         cliente = emb.ClienteEmbeddings(cfg.openai_api_key, cfg.modelo_embedding)
         n_lote = 0
         while True:
-            props = lig.chamar(pg.ler_proposicoes_pendentes, args.lote, por_id=True)
+            props = lig.chamar(pg.ler_proposicoes_pendentes, lote, por_id=True)
             if not props:
                 break
             n_lote += 1
@@ -529,7 +566,7 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
         )
     finally:
         lig.fechar()
-    return 0
+    return {"classificadas": total, "tokens": tokens_total, "custo_usd": custo}
 
 
 def _imprimir_confianca(linhas: list[dict], cfg: Config) -> None:
@@ -820,13 +857,20 @@ def gerar_amostra(args: argparse.Namespace, cfg: Config) -> int:
 
 
 def carregar(cfg: Config) -> int:
+    _carregar(cfg)
+    return 0
+
+
+def _carregar(cfg: Config) -> list:
     """Carrega o processado no Postgres (upsert) e mostra as contagens por tabela."""
+    resultados = []
     conn = pg.conectar(cfg.database_url)
     iniciado = datetime.now(UTC)
     try:
         log.info("load: ligado ao Postgres")
         log.info("--- carga ---")
         for r in pg.carregar_tudo(conn, cfg.processado_dir, cfg.temas_yaml):
+            resultados.append(r)
             log.info(
                 "%-21s enviadas=%-6d inseridas=%-6d atualizadas=%-6d inalteradas=%d",
                 r.tabela,
@@ -859,6 +903,177 @@ def carregar(cfg: Config) -> int:
             log.info("%-21s %d", tabela, n)
     finally:
         conn.close()
+    return resultados
+
+
+ERROS_ETAPA = (
+    pg.psycopg2.Error,
+    ValueError,
+    FileNotFoundError,
+    pg.ErroLigacao,
+    pg.ErroCarga,
+    emb.ErroEmbeddings,
+)
+SAIDA_BLOQUEADO = 3
+
+
+def _texto_erro(erro: Exception) -> str:
+    """Mensagem sem segredos (nunca str() de um erro do psycopg2: pode ter o host)."""
+    if isinstance(erro, pg.psycopg2.Error):
+        return pg._mensagem_erro(erro)
+    return str(erro)
+
+
+def _guardar_log(cfg: Config, **campos) -> None:
+    """Uma linha em ingestao_log; se a base não responder, só avisa."""
+    try:
+        conn = pg.conectar(cfg.database_url)
+        try:
+            pg.registar_log(conn, **campos)
+        finally:
+            conn.close()
+    except (pg.ErroLigacao, pg.psycopg2.Error) as erro:
+        log.warning("ingestao_log não atualizado: %s", _texto_erro(erro))
+
+
+def rotina_incremental(args: argparse.Namespace, cfg: Config) -> int:
+    """Um só processo de cada vez (bloqueio por ficheiro)."""
+    bloqueio = inc.Bloqueio(cfg.processado_dir.parent / "run.lock")
+    try:
+        with bloqueio:
+            return _rotina(args, cfg)
+    except inc.BloqueioOcupado as erro:
+        log.error("%s", erro)
+        return SAIDA_BLOQUEADO
+
+
+def _rotina(args: argparse.Namespace, cfg: Config) -> int:
+    """extract -> transform -> load -> classify. Pára na primeira etapa que falha, para
+    que a última carga (e logo a próxima janela) não avance sobre dados incompletos."""
+    t0 = time.monotonic()
+    hoje = inc.hoje_brasilia()
+    conn = pg.conectar(cfg.database_url)
+    try:
+        ultima = pg.ultima_carga(conn)
+    finally:
+        conn.close()
+    inicio, fim = inc.calcular_janela(ultima, hoje)
+    ep.validar_janela(inicio, fim)
+    com_despesas = inc.extrair_despesas_hoje(hoje, cfg.meses_despesas, args.despesas)
+    recursos = ["partidos", "deputados", "proposicoes", "votacoes"]
+    if com_despesas:
+        recursos.append("despesas")
+    log.info(
+        "run --incremental: janela %s -> %s (última carga: %s) | recursos: %s",
+        inicio,
+        fim,
+        ultima or "nenhuma, 1.ª execução",
+        ", ".join(recursos),
+    )
+
+    def falhou(etapa: str, iniciado: datetime, mensagem: str) -> int:
+        log.error("etapa %s falhou: %s", etapa, mensagem)
+        _guardar_log(
+            cfg,
+            etapa=etapa,
+            recurso="incremental",
+            janela_inicio=inicio,
+            janela_fim=fim,
+            lidos=None,
+            validos=None,
+            quarentena=None,
+            estado="erro",
+            mensagem=mensagem[:500],
+            iniciado_em=iniciado,
+        )
+        return 2
+
+    # --- extract
+    iniciado = datetime.now(UTC)
+    ns = argparse.Namespace(
+        inicio=inicio, fim=fim, force=False, recursos=recursos, deputados_limite=None
+    )
+    try:
+        codigo, resumos = _extrair(ns, cfg)
+    except ERROS_ETAPA as erro:
+        return falhou("extract", iniciado, _texto_erro(erro))
+    registos = sum(r.registos for r in resumos)
+    falhas = sum(len(r.falhas) for r in resumos)
+    _guardar_log(
+        cfg,
+        etapa="extract",
+        recurso="incremental",
+        janela_inicio=inicio,
+        janela_fim=fim,
+        lidos=registos,
+        validos=registos if not falhas else None,
+        quarentena=0,
+        estado="ok" if not falhas else "erro",
+        mensagem=json.dumps(
+            {"recursos": recursos, "falhas": falhas}, ensure_ascii=False
+        ),
+        iniciado_em=iniciado,
+    )
+    if codigo:
+        log.error("extract com %d falha(s): paro antes de transformar/carregar", falhas)
+        return 1
+
+    # --- transform
+    iniciado = datetime.now(UTC)
+    try:
+        transformados = _transformar(inicio, fim, cfg, sem_db=False)
+    except ERROS_ETAPA as erro:
+        return falhou("transform", iniciado, _texto_erro(erro))
+
+    # --- load
+    iniciado = datetime.now(UTC)
+    try:
+        carregados = _carregar(cfg)
+    except ERROS_ETAPA as erro:
+        return falhou("load", iniciado, _texto_erro(erro))
+
+    # --- classify (só as sem tema; embeddings já gravados nunca se repetem)
+    iniciado = datetime.now(UTC)
+    try:
+        classif = classificar_pendentes(100, cfg)
+    except ERROS_ETAPA as erro:
+        return falhou("classify", iniciado, _texto_erro(erro))
+
+    pendentes = None
+    try:
+        conn = pg.conectar(cfg.database_url)
+        try:
+            pendentes = pg.contar_alertas_pendentes(conn)
+        finally:
+            conn.close()
+    except (pg.ErroLigacao, pg.psycopg2.Error) as erro:
+        log.warning("alertas pendentes não consultados: %s", _texto_erro(erro))
+    log.info(
+        "RESUMO run: janela %s a %s | lidos=%d | novos=%d | atualizados=%d | "
+        "classificados=%d | custo=US$ %.6f | alertas pendentes=%s | %.0fs",
+        inicio,
+        fim,
+        sum(r.lidos for r in transformados),
+        sum(r.inseridas for r in carregados),
+        sum(r.atualizadas for r in carregados),
+        classif["classificadas"],
+        classif["custo_usd"],
+        "?" if pendentes is None else pendentes,
+        time.monotonic() - t0,
+    )
+    return 0
+
+
+def marcar_alertadas(args: argparse.Namespace, cfg: Config) -> int:
+    conn = pg.conectar(cfg.database_url)
+    try:
+        marcadas = pg.marcar_alertadas(conn, args.ids)
+    finally:
+        conn.close()
+    ja = sorted(set(args.ids) - set(marcadas))
+    log.info("marcadas como alertadas: %d %s", len(marcadas), marcadas)
+    if ja:
+        log.info("sem alteração (já alertadas ou inexistentes): %s", ja)
     return 0
 
 
@@ -889,6 +1104,10 @@ def main(argv: list[str] | None = None) -> int:
             return gerar_amostra(args, cfg)
         if args.comando == "load":
             return carregar(cfg)
+        if args.comando == "run":
+            return rotina_incremental(args, cfg)
+        if args.comando == "marcar-alertadas":
+            return marcar_alertadas(args, cfg)
     except pg.psycopg2.Error as erro:
         log.error(
             "erro na base: %s", pg._mensagem_erro(erro)
