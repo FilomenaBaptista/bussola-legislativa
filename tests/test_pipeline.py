@@ -93,3 +93,52 @@ def test_janela_invalida_devolve_codigo_2(tmp_path, monkeypatch):
     assert (
         pipeline.main(["extract", "--inicio", "2026-12-03", "--fim", "2026-11-27"]) == 2
     )
+
+
+def test_parser_transform_e_load():
+    a = pipeline.construir_parser().parse_args(
+        ["transform", "--inicio", "2026-11-27", "--fim", "2026-12-03", "--sem-db"]
+    )
+    assert (a.comando, a.inicio, a.fim, a.sem_db) == (
+        "transform",
+        date(2026, 11, 27),
+        date(2026, 12, 3),
+        True,
+    )
+    assert pipeline.construir_parser().parse_args(["load"]).comando == "load"
+
+
+def test_transform_cli_sem_db_grava_processado(tmp_path):
+    from tests.test_executar import cfg as cfg_transform
+    from tests.test_executar import montar_raw
+
+    montar_raw(tmp_path)
+    c = cfg_transform(tmp_path)
+    args = pipeline.construir_parser().parse_args(
+        ["transform", "--inicio", "2026-11-27", "--fim", "2026-12-03", "--sem-db"]
+    )
+    assert pipeline.transformar(args, c) == 0
+    assert (c.processado_dir / "partidos.jsonl").exists()
+
+
+def test_transform_cli_sem_database_url_avisa_e_nao_falha(tmp_path):
+    from tests.test_executar import cfg as cfg_transform
+    from tests.test_executar import montar_raw
+
+    montar_raw(tmp_path)
+    args = pipeline.construir_parser().parse_args(
+        ["transform", "--inicio", "2026-11-27", "--fim", "2026-12-03"]
+    )
+    assert pipeline.transformar(args, cfg_transform(tmp_path)) == 0  # database_url=None
+
+
+def test_load_sem_processado_da_erro_2_sem_tocar_na_base(tmp_path, monkeypatch):
+    from tests.test_executar import cfg as cfg_transform
+
+    class Ligacao:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pipeline.pg, "conectar", lambda url: Ligacao())
+    monkeypatch.setattr(pipeline, "carregar_config", lambda: cfg_transform(tmp_path))
+    assert pipeline.main(["load"]) == 2

@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 import time
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from src.config import Config, carregar_config
 from src.extract import endpoints as ep
 from src.extract.client import ClienteCamara
 from src.extract.raw import ArmazemRaw
+from src.load import postgres as pg
 from src.logging_setup import configurar_logging
+from src.transform.executar import executar_transform
 
 log = logging.getLogger("pipeline")
 
@@ -45,6 +48,21 @@ def construir_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="despesas só dos primeiros N deputados (teste antes de lançar todos)",
     )
+
+    tra = sub.add_parser(
+        "transform", help="normaliza e valida o raw -> data/processado/ + quarentena"
+    )
+    tra.add_argument(
+        "--inicio", type=_data, help="AAAA-MM-DD (por defeito: fim - JANELA_DIAS + 1)"
+    )
+    tra.add_argument("--fim", type=_data, help="AAAA-MM-DD (por defeito: hoje)")
+    tra.add_argument(
+        "--sem-db",
+        action="store_true",
+        help="não regista as contagens em ingestao_log (não liga à base)",
+    )
+
+    sub.add_parser("load", help="carrega data/processado/ e temas.yaml no Postgres")
     return parser
 
 
@@ -136,6 +154,108 @@ def extrair(args: argparse.Namespace, cfg: Config) -> int:
     return 1 if total_falhas else 0
 
 
+def transformar(args: argparse.Namespace, cfg: Config) -> int:
+    """Raw -> processado + quarentena; regista as contagens em ingestao_log."""
+    fim = args.fim or date.today()
+    inicio = args.inicio or fim - timedelta(days=cfg.janela_dias - 1)
+    ep.validar_janela(inicio, fim)
+    log.info("transform %s -> %s", inicio, fim)
+    iniciado = datetime.now(UTC)
+    resumos = executar_transform(cfg, inicio, fim)
+
+    log.info("--- resumo da transformação ---")
+    for r in resumos:
+        log.info(
+            "%-21s lidos=%-6d validos=%-6d quarentena=%-5d duplicados=%d",
+            r.recurso,
+            r.lidos,
+            r.validos,
+            r.quarentena,
+            r.duplicados,
+        )
+    log.info("--- quarentena por motivo ---")
+    if not any(r.motivos for r in resumos):
+        log.info("(vazia)")
+    for r in resumos:
+        for motivo, n in sorted(r.motivos.items()):
+            log.info("%-21s %-40s %d", r.recurso, motivo, n)
+
+    if args.sem_db:
+        log.info("--sem-db: ingestao_log não atualizado")
+        return 0
+    try:
+        conn = pg.conectar(cfg.database_url)
+    except pg.ErroLigacao as erro:
+        log.warning("ingestao_log não atualizado: %s", erro)
+        return 0
+    try:
+        for r in resumos:
+            pg.registar_log(
+                conn,
+                etapa="transform",
+                recurso=r.recurso,
+                janela_inicio=inicio,
+                janela_fim=fim,
+                lidos=r.lidos,
+                validos=r.validos,
+                quarentena=r.quarentena,
+                estado="ok",
+                mensagem=json.dumps(
+                    {"duplicados": r.duplicados, "motivos": r.motivos},
+                    ensure_ascii=False,
+                ),
+                iniciado_em=iniciado,
+            )
+    except pg.psycopg2.Error as erro:
+        log.warning("ingestao_log não atualizado: %s", pg._mensagem_erro(erro))
+    finally:
+        conn.close()
+    return 0
+
+
+def carregar(cfg: Config) -> int:
+    """Carrega o processado no Postgres (upsert) e mostra as contagens por tabela."""
+    conn = pg.conectar(cfg.database_url)
+    iniciado = datetime.now(UTC)
+    try:
+        log.info("load: ligado ao Postgres")
+        log.info("--- carga ---")
+        for r in pg.carregar_tudo(conn, cfg.processado_dir, cfg.temas_yaml):
+            log.info(
+                "%-21s enviadas=%-6d inseridas=%-6d atualizadas=%-6d inalteradas=%d",
+                r.tabela,
+                r.enviadas,
+                r.inseridas,
+                r.atualizadas,
+                r.inalteradas,
+            )
+            pg.registar_log(
+                conn,
+                etapa="load",
+                recurso=r.tabela,
+                janela_inicio=None,
+                janela_fim=None,
+                lidos=r.enviadas,
+                validos=r.inseridas + r.atualizadas,
+                quarentena=0,
+                estado="ok",
+                mensagem=json.dumps(
+                    {
+                        "inseridas": r.inseridas,
+                        "atualizadas": r.atualizadas,
+                        "inalteradas": r.inalteradas,
+                    }
+                ),
+                iniciado_em=iniciado,
+            )
+        log.info("--- contagens por tabela ---")
+        for tabela, n in pg.contagens(conn).items():
+            log.info("%-21s %d", tabela, n)
+    finally:
+        conn.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = construir_parser().parse_args(argv)
     cfg = carregar_config()
@@ -143,7 +263,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.comando == "extract":
             return extrair(args, cfg)
-    except ValueError as erro:
+        if args.comando == "transform":
+            return transformar(args, cfg)
+        if args.comando == "load":
+            return carregar(cfg)
+    except (ValueError, FileNotFoundError, pg.ErroLigacao, pg.ErroCarga) as erro:
         log.error("%s", erro)
         return 2
     return 2
