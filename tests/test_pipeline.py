@@ -193,3 +193,36 @@ def test_amostra_existente_da_erro_2_sem_traceback_nem_alterar_o_ficheiro(
     monkeypatch.setattr(pipeline, "carregar_config", lambda: c)
     assert pipeline.main(["amostra", "--nao-pdl", "5", "--pdl", "2"]) == 2
     assert destino.read_text(encoding="utf-8") == "preenchido"
+
+
+def test_reclassify_recusa_temas_desatualizados_sem_chamar_api(tmp_path, monkeypatch):
+    from tests.test_executar import cfg as cfg_base
+
+    class Lig:
+        def __init__(self, url):
+            self.reconexoes = 0
+
+        def chamar(self, f, *a, **k):
+            return f(None, *a, **k)
+
+        def fechar(self):
+            pass
+
+    monkeypatch.setattr(pipeline.pg, "LigacaoResiliente", Lig)
+    monkeypatch.setattr(
+        pipeline.pg,
+        "ler_temas_db",
+        lambda conn: [
+            {
+                "id": 1,
+                "nome": "Saúde",
+                "descricao": "nova",
+                "descricao_hash": "velho",
+                "tem_embedding": True,
+            }
+        ],
+    )
+    monkeypatch.setattr(pipeline, "carregar_config", lambda: cfg_base(tmp_path))
+    assert (
+        pipeline.main(["reclassify"]) == 2
+    )  # pede load + embed-temas; nada foi recalculado

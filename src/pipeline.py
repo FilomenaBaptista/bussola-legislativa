@@ -105,6 +105,11 @@ def construir_parser() -> argparse.ArgumentParser:
         "--lote", type=int, default=100, help="ementas por chamada (por defeito 100)"
     )
 
+    sub.add_parser(
+        "reclassify",
+        help="recalcula tema/score/margem com os embeddings gravados (sem API, sem custo)",
+    )
+
     am = sub.add_parser(
         "amostra", help="amostra estratificada para avaliação manual (CSV)"
     )
@@ -497,6 +502,66 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def reclassificar_tudo(cfg: Config) -> int:
+    """Recalcula tema, score e margem a partir dos embeddings já gravados (temas e
+    proposições). Não cria cliente da OpenAI: zero chamadas, zero custo."""
+    lig = pg.LigacaoResiliente(cfg.database_url)
+    iniciado = datetime.now(UTC)
+    try:
+        plano = emb.planear_temas(lig.chamar(pg.ler_temas_db), cfg.modelo_embedding)
+        if plano.a_calcular:
+            nomes = ", ".join(a.nome for a in plano.a_calcular)
+            raise ValueError(
+                f"embeddings de temas desatualizados ({nomes}): corra `load` e `embed-temas`"
+            )
+        temas = lig.chamar(pg.ler_embeddings_temas)
+        nomes_tema = {t["id"]: t["nome"] for t in temas}
+        props = lig.chamar(pg.ler_embeddings_proposicoes)
+        antigo = {p["id"]: p["tema_id"] for p in props}
+        mudancas = cls.reclassificar(
+            props, [t["id"] for t in temas], np.array([t["vetor"] for t in temas])
+        )
+        gravadas = 0
+        for i in range(0, len(mudancas), 500):
+            gravadas += lig.chamar(pg.atualizar_classificacoes, mudancas[i : i + 500])
+        trocas = Counter(
+            (nomes_tema[antigo[i]], nomes_tema[t])
+            for i, t, _, _ in mudancas
+            if antigo[i] != t
+        )
+        log.info(
+            "reclassify: %d proposições | %d atualizadas | %d mudaram de tema | 0 chamadas à API",
+            len(props),
+            gravadas,
+            sum(trocas.values()),
+        )
+        for (de, para), n in trocas.most_common(12):
+            log.info("  %3d  %s -> %s", n, de, para)
+        lig.chamar(
+            pg.registar_log,
+            etapa="classify",
+            recurso="reclassificacao",
+            janela_inicio=None,
+            janela_fim=None,
+            lidos=len(props),
+            validos=gravadas,
+            quarentena=0,
+            custo_usd=0,
+            estado="ok",
+            mensagem=json.dumps(
+                {
+                    "mudaram_de_tema": sum(trocas.values()),
+                    "chamadas_api": 0,
+                    "limiar": None,
+                }
+            ),
+            iniciado_em=iniciado,
+        )
+    finally:
+        lig.fechar()
+    return 0
+
+
 def _tabela_percentis(titulo: str, valores: list[float]) -> None:
     p = cls.percentis(valores)
     if not p:
@@ -650,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.relatorio:
                 return relatorio_classificacao(cfg)
             return classificar_teste(args, cfg)
+        if args.comando == "reclassify":
+            return reclassificar_tudo(cfg)
         if args.comando == "amostra":
             return gerar_amostra(args, cfg)
         if args.comando == "load":

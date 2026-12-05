@@ -406,6 +406,45 @@ def gravar_classificacoes(conn, linhas: list[tuple]) -> int:
     return len(devolvidas)
 
 
+def ler_embeddings_proposicoes(conn) -> list[dict[str, Any]]:
+    """Proposições com embedding gravado e a classificação atual."""
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, embedding::text, tema_id, tema_score, tema_margem FROM proposicoes "
+            "WHERE embedding IS NOT NULL ORDER BY id"
+        )
+        return [
+            {"id": i, "vetor": parse_vetor(e), "tema_id": t, "score": s, "margem": m}
+            for i, e, t, s, m in cur.fetchall()
+        ]
+
+
+# Reclassificação (comando `reclassify`): atualiza tema, score e margem, e NUNCA toca
+# em `embedding` nem `modelo_embedding`. Sem a guarda `tema_id IS NULL` de propósito.
+SQL_ATUALIZAR_CLASSIFICACAO = (
+    "UPDATE proposicoes AS p SET tema_id = v.tema_id, tema_score = v.score, "
+    "tema_margem = v.margem, classificado_em = now() "
+    "FROM (VALUES %s) AS v(id, tema_id, score, margem) "
+    "WHERE p.id = v.id RETURNING p.id"
+)
+
+
+def atualizar_classificacoes(conn, linhas: list[tuple]) -> int:
+    """(id, tema_id, score, margem) numa transação; devolve as linhas atualizadas."""
+    if not linhas:
+        return 0
+    with conn, conn.cursor() as cur:
+        devolvidas = execute_values(
+            cur,
+            SQL_ATUALIZAR_CLASSIFICACAO,
+            linhas,
+            template="(%s::int, %s::int, %s::real, %s::real)",
+            page_size=len(linhas),
+            fetch=True,
+        )
+    return len(devolvidas)
+
+
 def ler_classificadas(conn) -> list[dict[str, Any]]:
     """Proposições já classificadas, com o nome do tema."""
     with conn, conn.cursor() as cur:
