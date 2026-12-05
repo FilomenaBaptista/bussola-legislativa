@@ -9,6 +9,7 @@ import sys
 import time
 from datetime import UTC, date, datetime, timedelta
 
+from src.ai import embeddings as emb
 from src.config import Config, carregar_config
 from src.extract import endpoints as ep
 from src.extract.client import ClienteCamara
@@ -63,7 +64,16 @@ def construir_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser(
-        "init-db", help="aplica sql/01..04 (idempotente: IF NOT EXISTS, sem DROP)"
+        "init-db", help="aplica sql/01..05 (idempotente: IF NOT EXISTS, sem DROP)"
+    )
+    et = sub.add_parser(
+        "embed-temas",
+        help="gera o embedding dos temas (só os novos ou com descrição alterada)",
+    )
+    et.add_argument(
+        "--simular",
+        action="store_true",
+        help="mostra o que seria calculado, sem chamar a API nem gravar",
     )
     sub.add_parser("load", help="carrega data/processado/ e temas.yaml no Postgres")
     return parser
@@ -227,6 +237,65 @@ def inicializar_db(cfg: Config) -> int:
     return 0
 
 
+def embeber_temas(args: argparse.Namespace, cfg: Config) -> int:
+    """Embedding de "{nome}: {descricao}" por tema; só recalcula se o hash mudar."""
+    conn = pg.conectar(cfg.database_url)
+    iniciado = datetime.now(UTC)
+    try:
+        plano = emb.planear_temas(pg.ler_temas_db(conn), cfg.modelo_embedding)
+        log.info(
+            "temas: %d a calcular, %d já com embedding atual (modelo %s)",
+            len(plano.a_calcular),
+            plano.mantidos,
+            cfg.modelo_embedding,
+        )
+        for a in plano.a_calcular:
+            log.info("  a calcular: %s (%d caracteres)", a.nome, len(a.texto))
+        if args.simular or not plano.a_calcular:
+            log.info(
+                "%s: nenhuma chamada à API",
+                "--simular" if args.simular else "nada a fazer",
+            )
+            return 0
+        cliente = emb.ClienteEmbeddings(cfg.openai_api_key, cfg.modelo_embedding)
+        prontos, tokens = emb.calcular_temas(plano, cliente)
+        pg.gravar_embeddings_temas(
+            conn, [(a.id, emb.vetor_para_pgvector(a.vetor), a.hash) for a in prontos]
+        )
+        custo = emb.custo_usd(tokens, cfg.preco_embedding_usd_milhao)
+        log.info(
+            "embeddings gravados: %d temas | tokens=%d | preço usado=US$ %.4f/1M | custo=US$ %.6f",
+            len(prontos),
+            tokens,
+            cfg.preco_embedding_usd_milhao,
+            custo,
+        )
+        pg.registar_log(
+            conn,
+            etapa="classify",
+            recurso="temas_embedding",
+            janela_inicio=None,
+            janela_fim=None,
+            lidos=len(plano.a_calcular) + plano.mantidos,
+            validos=len(prontos),
+            quarentena=0,
+            custo_usd=round(custo, 6),
+            estado="ok",
+            mensagem=json.dumps(
+                {
+                    "modelo": cfg.modelo_embedding,
+                    "tokens": tokens,
+                    "preco_usd_por_milhao": cfg.preco_embedding_usd_milhao,
+                    "mantidos": plano.mantidos,
+                }
+            ),
+            iniciado_em=iniciado,
+        )
+    finally:
+        conn.close()
+    return 0
+
+
 def carregar(cfg: Config) -> int:
     """Carrega o processado no Postgres (upsert) e mostra as contagens por tabela."""
     conn = pg.conectar(cfg.database_url)
@@ -281,9 +350,17 @@ def main(argv: list[str] | None = None) -> int:
             return transformar(args, cfg)
         if args.comando == "init-db":
             return inicializar_db(cfg)
+        if args.comando == "embed-temas":
+            return embeber_temas(args, cfg)
         if args.comando == "load":
             return carregar(cfg)
-    except (ValueError, FileNotFoundError, pg.ErroLigacao, pg.ErroCarga) as erro:
+    except (
+        ValueError,
+        FileNotFoundError,
+        pg.ErroLigacao,
+        pg.ErroCarga,
+        emb.ErroEmbeddings,
+    ) as erro:
         log.error("%s", erro)
         return 2
     return 2

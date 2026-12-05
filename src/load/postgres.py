@@ -276,6 +276,36 @@ def carregar_tudo(conn, processado: Path, temas_yaml: Path) -> Iterator[ResumoCa
         )
 
 
+def ler_temas_db(conn) -> list[dict[str, Any]]:
+    """Temas na base, com o estado do embedding (sem trazer o vetor)."""
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, nome, descricao, descricao_hash, (embedding IS NOT NULL) "
+            "FROM temas ORDER BY id"
+        )
+        return [
+            {
+                "id": i,
+                "nome": n,
+                "descricao": d,
+                "descricao_hash": h,
+                "tem_embedding": e,
+            }
+            for i, n, d, h, e in cur.fetchall()
+        ]
+
+
+def gravar_embeddings_temas(conn, atualizacoes: list[tuple[int, str, str]]) -> int:
+    """Grava (id, vetor em literal pgvector, hash) numa só transação."""
+    with conn, conn.cursor() as cur:
+        for tema_id, vetor, hash_ in atualizacoes:
+            cur.execute(
+                "UPDATE temas SET embedding = %s::vector, descricao_hash = %s WHERE id = %s",
+                (vetor, hash_, tema_id),
+            )
+    return len(atualizacoes)
+
+
 def aplicar_sql(conn, pasta: Path) -> list[str]:
     """Aplica `sql/NN_*.sql` por ordem de nome, um ficheiro por transação.
 
@@ -322,13 +352,14 @@ def registar_log(
     estado: str,
     mensagem: str | None = None,
     iniciado_em: datetime | None = None,
+    custo_usd: float | None = None,
 ) -> None:
     """Acrescenta uma linha a `ingestao_log` (uma transação própria)."""
     with conn, conn.cursor() as cur:
         cur.execute(
             "INSERT INTO ingestao_log (etapa, recurso, janela_inicio, janela_fim, "
-            "lidos, validos, quarentena, estado, mensagem, iniciado_em, terminado_em) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())",
+            "lidos, validos, quarentena, custo_usd, estado, mensagem, iniciado_em, "
+            "terminado_em) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())",
             (
                 etapa,
                 recurso,
@@ -337,6 +368,7 @@ def registar_log(
                 lidos,
                 validos,
                 quarentena,
+                custo_usd,
                 estado,
                 mensagem,
                 iniciado_em or datetime.now(UTC),
