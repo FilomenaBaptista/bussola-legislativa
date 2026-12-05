@@ -322,16 +322,77 @@ def ler_embeddings_temas(conn) -> list[dict[str, Any]]:
     return [{"id": i, "nome": n, "vetor": parse_vetor(e)} for i, n, e in linhas]
 
 
-def ler_proposicoes_pendentes(conn, limite: int) -> list[dict[str, Any]]:
-    """Proposições sem tema. A ordem por md5(id) é estável e espalha os tipos,
-    em vez de apanhar só os ids mais antigos."""
+def ler_proposicoes_pendentes(
+    conn, limite: int, por_id: bool = False
+) -> list[dict[str, Any]]:
+    """Proposições sem tema, com o embedding já gravado (ou None).
+
+    Por defeito a ordem é md5(id): estável e espalha os tipos (teste de custo).
+    Com `por_id` segue a ordem dos ids (lotes da classificação)."""
+    ordem = "id" if por_id else "md5(id::text)"
     with conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT id, sigla_tipo, ementa FROM proposicoes WHERE tema_id IS NULL "
-            "ORDER BY md5(id::text) LIMIT %s",
+            "SELECT id, sigla_tipo, ementa, embedding::text FROM proposicoes "
+            f"WHERE tema_id IS NULL ORDER BY {ordem} LIMIT %s",
             (limite,),
         )
-        return [{"id": i, "sigla_tipo": t, "ementa": e} for i, t, e in cur.fetchall()]
+        return [
+            {
+                "id": i,
+                "sigla_tipo": t,
+                "ementa": e,
+                "embedding": parse_vetor(v) if v else None,
+            }
+            for i, t, e, v in cur.fetchall()
+        ]
+
+
+# Só preenche proposições ainda sem tema (`tema_id IS NULL`): uma classificação já
+# gravada nunca é sobrescrita nem o embedding recalculado.
+SQL_GRAVAR_CLASSIFICACAO = (
+    "UPDATE proposicoes AS p SET tema_id = v.tema_id, tema_score = v.score, "
+    "tema_margem = v.margem, embedding = v.emb::vector, "
+    "classificado_em = now(), modelo_embedding = v.modelo "
+    "FROM (VALUES %s) AS v(id, tema_id, score, margem, emb, modelo) "
+    "WHERE p.id = v.id AND p.tema_id IS NULL RETURNING p.id"
+)
+
+
+def gravar_classificacoes(conn, linhas: list[tuple]) -> int:
+    """(id, tema_id, score, margem, vetor_pgvector, modelo) numa transação.
+    Devolve quantas linhas foram realmente gravadas."""
+    if not linhas:
+        return 0
+    with conn, conn.cursor() as cur:
+        devolvidas = execute_values(
+            cur,
+            SQL_GRAVAR_CLASSIFICACAO,
+            linhas,
+            template="(%s::int, %s::int, %s::real, %s::real, %s, %s)",
+            page_size=len(linhas),
+            fetch=True,
+        )
+    return len(devolvidas)
+
+
+def ler_classificadas(conn) -> list[dict[str, Any]]:
+    """Proposições já classificadas, com o nome do tema."""
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT p.id, p.sigla_tipo, p.ementa, t.nome, p.tema_score, p.tema_margem "
+            "FROM proposicoes p JOIN temas t ON t.id = p.tema_id ORDER BY p.id"
+        )
+        return [
+            {
+                "id": i,
+                "sigla_tipo": tipo,
+                "ementa": e,
+                "tema": tema,
+                "score": s,
+                "margem": m,
+            }
+            for i, tipo, e, tema, s, m in cur.fetchall()
+        ]
 
 
 def aplicar_sql(conn, pasta: Path) -> list[str]:

@@ -146,3 +146,17 @@ def test_load_sem_processado_da_erro_2_sem_tocar_na_base(tmp_path, monkeypatch):
 
 def test_parser_init_db():
     assert pipeline.construir_parser().parse_args(["init-db"]).comando == "init-db"
+
+
+def test_parser_classify_modos_exclusivos_e_amostra():
+    p = pipeline.construir_parser()
+    assert p.parse_args(["classify", "--limite", "10"]).limite == 10
+    a = p.parse_args(["classify", "--tudo", "--lote", "50"])
+    assert (a.tudo, a.lote) == (True, 50)
+    assert p.parse_args(["classify", "--relatorio"]).relatorio is True
+    with pytest.raises(SystemExit):
+        p.parse_args(["classify"])  # exige um modo
+    with pytest.raises(SystemExit):
+        p.parse_args(["classify", "--limite", "10", "--tudo"])  # exclusivos
+    am = p.parse_args(["amostra"])
+    assert (am.nao_pdl, am.pdl, am.seed, am.sobrescrever) == (40, 10, 42, False)

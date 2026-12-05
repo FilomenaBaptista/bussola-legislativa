@@ -30,6 +30,7 @@ class Config:
     quarentena_dir: Path = RAIZ / "data" / "quarentena"
     temas_yaml: Path = RAIZ / "config" / "temas.yaml"
     sql_dir: Path = RAIZ / "sql"
+    avaliacao_dir: Path = RAIZ / "data" / "avaliacao"
     # segredo: fora do repr para nunca aparecer em logs nem tracebacks
     database_url: str | None = field(default=None, repr=False)
     openai_api_key: str | None = field(default=None, repr=False)

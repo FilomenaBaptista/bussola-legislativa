@@ -7,10 +7,12 @@ import json
 import logging
 import sys
 import time
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 
+from src.ai import avaliacao as av
 from src.ai import classify as cls
 from src.ai import embeddings as emb
 from src.config import Config, carregar_config
@@ -80,15 +82,37 @@ def construir_parser() -> argparse.ArgumentParser:
         help="mostra o que seria calculado, sem chamar a API nem gravar",
     )
     cl = sub.add_parser(
-        "classify",
-        help="classifica proposições por tema (por agora só o TESTE com --limite)",
+        "classify", help="classifica proposições por tema (embeddings + cosseno)"
     )
-    cl.add_argument(
+    modo = cl.add_mutually_exclusive_group(required=True)
+    modo.add_argument(
         "--limite",
         type=int,
-        required=True,
         metavar="N",
-        help="nº de proposições (teste de custo: mostra top-3 e custo, não grava)",
+        help="TESTE de custo com N ementas: mostra top-3 e custo, não grava",
+    )
+    modo.add_argument(
+        "--tudo",
+        action="store_true",
+        help="classifica e grava todas as sem tema (sem limiar), em lotes",
+    )
+    modo.add_argument(
+        "--relatorio",
+        action="store_true",
+        help="mostra percentis, tema x tipo e sanity check (só leitura, sem API)",
+    )
+    cl.add_argument(
+        "--lote", type=int, default=100, help="ementas por chamada (por defeito 100)"
+    )
+
+    am = sub.add_parser(
+        "amostra", help="amostra estratificada para avaliação manual (CSV)"
+    )
+    am.add_argument("--nao-pdl", type=int, default=40)
+    am.add_argument("--pdl", type=int, default=10)
+    am.add_argument("--seed", type=int, default=av.SEED_PADRAO)
+    am.add_argument(
+        "--sobrescrever", action="store_true", help="substitui um CSV existente"
     )
     sub.add_parser("load", help="carrega data/processado/ e temas.yaml no Postgres")
     return parser
@@ -324,13 +348,10 @@ def classificar_teste(args: argparse.Namespace, cfg: Config) -> int:
         if not props:
             log.info("sem proposições pendentes (tema_id nulo)")
             return 0
-        textos = [
-            emb.normalizar_texto(p["ementa"])[:MAX_CARACTERES_EMENTA] for p in props
-        ]
         cliente = emb.ClienteEmbeddings(cfg.openai_api_key, cfg.modelo_embedding)
-        lote = cliente.gerar(textos)
+        vetores, tokens = emb.embeber_pendentes(props, cliente, MAX_CARACTERES_EMENTA)
         sim = cls.similaridades(
-            np.array(lote.vetores), np.array([t["vetor"] for t in temas])
+            np.array(vetores), np.array([t["vetor"] for t in temas])
         )
         idx, scores = cls.top_k(sim, 3)
         log.info("--- TESTE com %d ementas (nada é gravado) ---", len(props))
@@ -346,11 +367,11 @@ def classificar_teste(args: argparse.Namespace, cfg: Config) -> int:
                 p["ementa"][:120].replace("\n", " "),
             )
             log.info("      top-3: %s", tops)
-        custo = emb.custo_usd(lote.tokens, cfg.preco_embedding_usd_milhao)
+        custo = emb.custo_usd(tokens, cfg.preco_embedding_usd_milhao)
         log.info(
             "tokens=%d (%.1f por ementa) | preço=US$ %.4f/1M | custo do teste=US$ %.6f",
-            lote.tokens,
-            lote.tokens / len(props),
+            tokens,
+            tokens / len(props),
             cfg.preco_embedding_usd_milhao,
             custo,
         )
@@ -366,16 +387,193 @@ def classificar_teste(args: argparse.Namespace, cfg: Config) -> int:
             custo_usd=round(custo, 6),
             estado="ok",
             mensagem=json.dumps(
+                {"modelo": cfg.modelo_embedding, "tokens": tokens, "gravado": False}
+            ),
+            iniciado_em=iniciado,
+        )
+    finally:
+        conn.close()
+    return 0
+
+
+def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
+    """Classifica todas as proposições sem tema, em lotes. SEM limiar: grava sempre o
+    tema de maior score (e a margem para o 2.º). Retomável: só vê `tema_id IS NULL`."""
+    if args.lote < 1:
+        raise ValueError("--lote tem de ser >= 1")
+    conn = pg.conectar(cfg.database_url)
+    iniciado = datetime.now(UTC)
+    total = tokens_total = embebidas = 0
+    try:
+        temas = pg.ler_embeddings_temas(conn)
+        matriz_temas = np.array([t["vetor"] for t in temas])
+        cliente = emb.ClienteEmbeddings(cfg.openai_api_key, cfg.modelo_embedding)
+        n_lote = 0
+        while True:
+            props = pg.ler_proposicoes_pendentes(conn, args.lote, por_id=True)
+            if not props:
+                break
+            n_lote += 1
+            vetores, tokens = emb.embeber_pendentes(
+                props, cliente, MAX_CARACTERES_EMENTA
+            )
+            reaproveitados = sum(1 for p in props if p["embedding"] is not None)
+            tema_idx, scores, margens = cls.classificar_com_margem(
+                np.array(vetores), matriz_temas
+            )
+            linhas = [
+                (
+                    p["id"],
+                    temas[int(t)]["id"],
+                    float(s),
+                    float(m),
+                    emb.vetor_para_pgvector(v),
+                    cfg.modelo_embedding,
+                )
+                for p, t, s, m, v in zip(
+                    props, tema_idx, scores, margens, vetores, strict=True
+                )
+            ]
+            gravadas = pg.gravar_classificacoes(conn, linhas)
+            if gravadas != len(props):
+                raise pg.ErroCarga(
+                    f"lote {n_lote}: gravei {gravadas} de {len(props)} (parei, nada forçado)"
+                )
+            total += gravadas
+            tokens_total += tokens
+            embebidas += len(props) - reaproveitados
+            log.info(
+                "lote %d: %d classificadas (%d embebidas agora, %d reaproveitadas) | tokens=%d",
+                n_lote,
+                gravadas,
+                len(props) - reaproveitados,
+                reaproveitados,
+                tokens,
+            )
+        custo = emb.custo_usd(tokens_total, cfg.preco_embedding_usd_milhao)
+        log.info(
+            "classificadas=%d em %d lotes | tokens=%d | preço=US$ %.4f/1M | custo=US$ %.6f",
+            total,
+            n_lote,
+            tokens_total,
+            cfg.preco_embedding_usd_milhao,
+            custo,
+        )
+        pg.registar_log(
+            conn,
+            etapa="classify",
+            recurso="proposicoes",
+            janela_inicio=None,
+            janela_fim=None,
+            lidos=total,
+            validos=total,
+            quarentena=0,
+            custo_usd=round(custo, 6),
+            estado="ok",
+            mensagem=json.dumps(
                 {
                     "modelo": cfg.modelo_embedding,
-                    "tokens": lote.tokens,
-                    "gravado": False,
+                    "tokens": tokens_total,
+                    "lotes": n_lote,
+                    "embebidas": embebidas,
+                    "limiar": None,
                 }
             ),
             iniciado_em=iniciado,
         )
     finally:
         conn.close()
+    return 0
+
+
+def _tabela_percentis(titulo: str, valores: list[float]) -> None:
+    p = cls.percentis(valores)
+    if not p:
+        log.info("%-22s (sem dados)", titulo)
+        return
+    log.info(
+        "%-22s n=%-4d %s",
+        titulo,
+        len(valores),
+        "  ".join(f"p{k}={v:.3f}" for k, v in p.items()),
+    )
+
+
+def relatorio_classificacao(cfg: Config) -> int:
+    """Distribuição de scores e margens, proposições por tema e por tipo (só leitura)."""
+    conn = pg.conectar(cfg.database_url)
+    try:
+        linhas = pg.ler_classificadas(conn)
+        pendentes = len(pg.ler_proposicoes_pendentes(conn, 10**6, por_id=True))
+    finally:
+        conn.close()
+    log.info("classificadas=%d | pendentes=%d", len(linhas), pendentes)
+    grupos = {
+        "todas": linhas,
+        "PDL": [x for x in linhas if x["sigla_tipo"] == "PDL"],
+        "não-PDL": [x for x in linhas if x["sigla_tipo"] != "PDL"],
+    }
+    log.info("--- percentis do score (cosseno do tema escolhido) ---")
+    for nome, g in grupos.items():
+        _tabela_percentis(nome, [x["score"] for x in g])
+    log.info("--- percentis da margem (1.º - 2.º tema) ---")
+    for nome, g in grupos.items():
+        _tabela_percentis(nome, [x["margem"] for x in g])
+
+    tipos = ["PDL", "PL", "PLP", "MPV", "PEC"]
+    cont: dict[str, Counter] = {}
+    for x in linhas:
+        cont.setdefault(x["tema"], Counter())[x["sigla_tipo"]] += 1
+    log.info("--- proposições por tema e por tipo ---")
+    log.info("%-36s %s  total", "tema", " ".join(f"{t:>4}" for t in tipos))
+    for tema, c in sorted(cont.items(), key=lambda kv: -sum(kv[1].values())):
+        log.info(
+            "%-36s %s  %5d",
+            tema,
+            " ".join(f"{c[t]:>4}" for t in tipos),
+            sum(c.values()),
+        )
+    log.info(
+        "%-36s %s  %5d",
+        "TOTAL",
+        " ".join(f"{sum(c[t] for c in cont.values()):>4}" for t in tipos),
+        len(linhas),
+    )
+
+    radio = [
+        x
+        for x in linhas
+        if x["sigla_tipo"] == "PDL" and x["ementa"].startswith("Aprova o ato que")
+    ]
+    por_tema = Counter(x["tema"] for x in radio)
+    log.info(
+        "--- sanity: %d PDL 'Aprova o ato que…' (radiodifusão) por tema ---", len(radio)
+    )
+    for tema, n in por_tema.most_common():
+        log.info("%-36s %4d (%.1f%%)", tema, n, 100 * n / len(radio) if radio else 0)
+    return 0
+
+
+def gerar_amostra(args: argparse.Namespace, cfg: Config) -> int:
+    """Amostra estratificada (seed fixa) para avaliação manual: data/avaliacao/amostra.csv."""
+    conn = pg.conectar(cfg.database_url)
+    try:
+        linhas = pg.ler_classificadas(conn)
+    finally:
+        conn.close()
+    amostra = av.amostrar(linhas, args.nao_pdl, args.pdl, args.seed)
+    destino = av.gravar_csv(
+        cfg.avaliacao_dir / "amostra.csv", amostra, args.sobrescrever
+    )
+    por_tipo = Counter(x["sigla_tipo"] for x in amostra)
+    log.info(
+        "amostra de %d (seed=%d) gravada em %s | por tipo: %s",
+        len(amostra),
+        args.seed,
+        destino,
+        dict(por_tipo),
+    )
+    log.info("preencha a coluna tema_correto (use os nomes exatos dos temas)")
     return 0
 
 
@@ -436,7 +634,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.comando == "embed-temas":
             return embeber_temas(args, cfg)
         if args.comando == "classify":
+            if args.tudo:
+                return classificar_tudo(args, cfg)
+            if args.relatorio:
+                return relatorio_classificacao(cfg)
             return classificar_teste(args, cfg)
+        if args.comando == "amostra":
+            return gerar_amostra(args, cfg)
         if args.comando == "load":
             return carregar(cfg)
     except (
