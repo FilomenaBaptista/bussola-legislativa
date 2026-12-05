@@ -32,6 +32,10 @@ class Config:
     sql_dir: Path = RAIZ / "sql"
     # segredo: fora do repr para nunca aparecer em logs nem tracebacks
     database_url: str | None = field(default=None, repr=False)
+    openai_api_key: str | None = field(default=None, repr=False)
+    modelo_embedding: str = "text-embedding-3-small"
+    # US$ por milhão de tokens (confirmar em platform.openai.com; spec §8.3)
+    preco_embedding_usd_milhao: float = 0.02
 
 
 def _inteiro(nome: str, padrao: int) -> int:
@@ -43,6 +47,19 @@ def _inteiro(nome: str, padrao: int) -> int:
         raise ValueError(f"{nome} tem de ser um inteiro, recebido {bruto!r}") from erro
     if valor < 1:
         raise ValueError(f"{nome} tem de ser >= 1, recebido {valor}")
+    return valor
+
+
+def _preco() -> float:
+    bruto = os.getenv("EMBEDDING_PRECO_USD_POR_MILHAO", "0.02").strip()
+    try:
+        valor = float(bruto)
+    except ValueError as erro:
+        raise ValueError(
+            "EMBEDDING_PRECO_USD_POR_MILHAO tem de ser um número"
+        ) from erro
+    if valor <= 0:
+        raise ValueError("EMBEDDING_PRECO_USD_POR_MILHAO tem de ser > 0")
     return valor
 
 
@@ -70,4 +87,9 @@ def carregar_config() -> Config:
         log_dir=RAIZ / "data" / "logs",
         log_nivel=os.getenv("LOG_NIVEL", "INFO").upper(),
         database_url=os.getenv("DATABASE_URL") or None,
+        openai_api_key=os.getenv("OPENAI_API_KEY") or None,
+        modelo_embedding=os.getenv(
+            "OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"
+        ).strip(),
+        preco_embedding_usd_milhao=_preco(),
     )
