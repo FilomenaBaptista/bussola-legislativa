@@ -1,0 +1,247 @@
+{
+  "name": "Bussola Publica - rotina diaria e alertas",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "28e07ad1-3dbe-40c8-9e69-cbe61b405b46",
+      "name": "Todos os dias 07h (Brasilia)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        464,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT etapa, estado, iniciado_em, terminado_em FROM vw_ingestao_ultima;",
+        "options": {}
+      },
+      "id": "3b246f1a-bfca-4a75-8d54-6f2ec5e80278",
+      "name": "Estado da ingestao",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        720,
+        -48
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "2uD4sugyzxatNQpo",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const linhas = $input.all().map(i => i.json);\nconst agora = new Date();\nconst problemas = [];\nfor (const l of linhas) {\n  if (l.estado !== 'ok') {\n    problemas.push(`${l.etapa}: estado ${l.estado}`);\n  }\n  const fim = new Date(l.terminado_em || l.iniciado_em);\n  const horas = (agora - fim) / 36e5;\n  if (horas > 26) {\n    problemas.push(`${l.etapa}: ultima execucao ha ${Math.round(horas)} h`);\n  }\n}\nif (problemas.length === 0) {\n  return [];\n}\nreturn [{ json: { texto: 'Aviso Bussola Publica: a rotina diaria precisa de atencao.\\n' + problemas.join('\\n') } }];"
+      },
+      "id": "ec91066c-eb7a-4ef0-b7ec-2ce8b528f873",
+      "name": "Verificar ingestao",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        -48
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "COLOCA_AQUI_O_TEU_CHAT_ID",
+        "text": "={{ $json.texto }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "11d57bcc-cb2c-4c20-80ea-7193f4ab3313",
+      "name": "Aviso de falha",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1248,
+        -48
+      ],
+      "webhookId": "6519d7a3-36ce-4fe1-ac02-27dd6f6e06f8",
+      "credentials": {
+        "telegramApi": {
+          "id": "t5z7Ap0IG9rXSCse",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, tipo, numero, ano, tema, ementa, link FROM vw_alertas_pendentes ORDER BY tema, id;",
+        "options": {}
+      },
+      "id": "3175cb2d-3f23-4083-8368-77f1a6043a96",
+      "name": "Alertas pendentes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        720,
+        192
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "2uD4sugyzxatNQpo",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const itens = $input.all().map(i => i.json);\nconst MAX = 10;\nconst enviados = itens.slice(0, MAX);\nconst porTema = {};\nfor (const a of enviados) {\n  (porTema[a.tema] = porTema[a.tema] || []).push(a);\n}\nlet texto = `Bussola Publica: ${itens.length} proposicao(oes) de tema critico (confianca alta)\\n`;\nfor (const [tema, lista] of Object.entries(porTema)) {\n  texto += `\\n${tema}\\n`;\n  for (const a of lista) {\n    texto += `- ${a.tipo} ${a.numero}/${a.ano}: ${(a.ementa || '').slice(0, 160)}\\n${a.link}\\n`;\n  }\n}\nif (itens.length > MAX) {\n  texto += `\\nHa mais ${itens.length - MAX}; seguem no proximo envio.`;\n}\nreturn [{ json: { texto, ids: enviados.map(a => a.id) } }];"
+      },
+      "id": "f746c6ee-572b-4ebb-bc58-4af1e37cc274",
+      "name": "Montar mensagem",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "COLOCA_AQUI_O_TEU_CHAT_ID",
+        "text": "={{ $json.texto }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "38e61191-7eb1-4994-bfe7-d5c21c65ca7b",
+      "name": "Enviar alertas",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1248,
+        192
+      ],
+      "webhookId": "ea1fe6a2-ce34-4d31-b016-4e968fa4c41a",
+      "credentials": {
+        "telegramApi": {
+          "id": "t5z7Ap0IG9rXSCse",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT marcar_alertadas(ARRAY[{{ $('Montar mensagem').first().json.ids.join(',') }}]::integer[]);",
+        "options": {}
+      },
+      "id": "30060e15-3113-447e-b16c-f8936fcc568e",
+      "name": "Marcar alertadas",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1504,
+        192
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "2uD4sugyzxatNQpo",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Todos os dias 07h (Brasilia)": {
+      "main": [
+        [
+          {
+            "node": "Estado da ingestao",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Alertas pendentes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Estado da ingestao": {
+      "main": [
+        [
+          {
+            "node": "Verificar ingestao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verificar ingestao": {
+      "main": [
+        [
+          {
+            "node": "Aviso de falha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alertas pendentes": {
+      "main": [
+        [
+          {
+            "node": "Montar mensagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar mensagem": {
+      "main": [
+        [
+          {
+            "node": "Enviar alertas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar alertas": {
+      "main": [
+        [
+          {
+            "node": "Marcar alertadas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "37224e9c-7a51-4fd3-a288-b450674af91a",
+  "meta": {
+    "instanceId": "688179271e5fdb33d778264bce421302a4906d7922a16bd0c7bf55c5d6b5776f"
+  },
+  "nodeGroups": [],
+  "id": "5RfD3r622XpWV7uW",
+  "tags": []
+}

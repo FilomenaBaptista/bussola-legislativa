@@ -43,13 +43,36 @@ durante 30 dias.
 
 Nunca os escreva no código nem em `.env.example`; o pipeline não os imprime.
 
-## Alertas (n8n)
+## Alertas diários (n8n)
 
-`sql/09_alertas.sql` cria `vw_alertas_pendentes` (tema crítico, confiança alta, últimos 14 dias,
-ainda sem `alertado_em`), `vw_ingestao_ultima` (última execução de cada etapa) e a função
-`marcar_alertadas(ids integer[])`. `sql/10_papel_n8n.sql` cria o papel `n8n_alertas`, que só vê essas
-duas views e só executa essa função (sem acesso às tabelas). O papel é criado **sem password**:
-defina-a fora do repositório com `ALTER ROLE n8n_alertas PASSWORD '...'`.
+O workflow `n8n/workflow_diario.json` corre todos os dias às **07h de `America/Sao_Paulo`** (11h em
+Luanda), uma hora depois da rotina do GitHub Actions (09:00 UTC = 06h de Brasília), e tem dois ramos:
+
+- **Saúde da ingestão:** lê `vw_ingestao_ultima` e envia um aviso no Telegram se alguma etapa
+  (extract, transform, load, classify) estiver com estado diferente de `ok` ou se a última execução
+  tiver mais de **26 h**. Se estiver tudo bem, não envia nada.
+- **Alertas:** lê `vw_alertas_pendentes` (proposições de tema crítico, confiança alta, últimos 14 dias,
+  ainda sem alerta), envia **no máximo 10 por mensagem**, agrupadas por tema, com tipo, número/ano,
+  ementa e link para a Câmara. Só depois de o Telegram aceitar a mensagem chama
+  `marcar_alertadas(ids)` com os ids enviados, para não os repetir. O que passar de 10 segue no
+  envio do dia seguinte.
+
+O n8n liga-se pelo papel **`n8n_alertas`** (`sql/10_papel_n8n.sql`), que só tem `SELECT` em
+`vw_alertas_pendentes` e `vw_ingestao_ultima` e `EXECUTE` em `marcar_alertadas(integer[])`, sem acesso
+às tabelas. `sql/09_alertas.sql` cria as views e a função. O papel é criado **sem password**: defina-a
+fora do repositório com `ALTER ROLE n8n_alertas PASSWORD '...'`.
+
+**Importar o workflow**
+
+1. No n8n: *Workflows → Import from file* e escolha `n8n/workflow_diario.json`.
+2. Crie as duas credenciais e associe-as aos nós: **Postgres** (Session pooler do Supabase, utilizador
+   `n8n_alertas.<ref-do-projeto>`, SSL em *Require*; ver "Segurança e decisões") e **Telegram** (token do
+   seu bot, criado no @BotFather).
+3. Nos nós **Aviso de falha** e **Enviar alertas**, troque `COLOCA_AQUI_O_TEU_CHAT_ID` pelo seu
+   `chat_id` (não o versione).
+4. Em *Settings* do workflow, confirme o fuso `America/Sao_Paulo`: o nó só define "às 7h", e o
+   fuso vem do workflow ou da instância.
+5. Execute-o uma vez à mão e depois ative-o.
 
 ## Segurança e decisões
 
@@ -67,6 +90,17 @@ defina-a fora do repositório com `ALTER ROLE n8n_alertas PASSWORD '...'`.
   tabelas têm RLS ativo sem policies; os dados são públicos (API da Câmara).
 - Melhoria futura: descarregar o certificado CA do Supabase (Project Settings →
   Database → SSL Configuration) e colá-lo no campo "CA Certificate" da
-  credencial, voltando a ativar a validação.
+  credencial, voltando a ativar a validação. Outra alternativa é usar n8n self-hosted
+  (por exemplo, na mesma rede da base), onde a cadeia de certificados é configurável.
 - A password do papel e os tokens (Telegram, OpenAI) não estão no repositório:
   ficam nas credenciais do n8n e nos secrets do GitHub.
+
+## Limitações
+
+- O **trial do n8n cloud é limitado no tempo**: sem plano pago (ou n8n self-hosted) os alertas
+  param, e com eles o aviso de falha da ingestão. A rotina do GitHub Actions continua a carregar
+  dados.
+- O GitHub **desativa os workflows agendados** de repositórios públicos após 60 dias sem atividade
+  no repositório; é preciso reativá-los em *Actions* (ou fazer um commit).
+- A classificação tem acurácia de cerca de 74% nas proposições não-PDL avaliadas (n=70); os
+  alertas só usam confiança alta, mas podem ter erros (ver `docs/avaliacao.md`).
