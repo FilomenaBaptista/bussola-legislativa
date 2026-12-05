@@ -18,6 +18,7 @@ import openai
 log = logging.getLogger(__name__)
 
 DIMENSOES = 1536  # text-embedding-3-small; tem de bater com vector(1536)
+_RE_CODIGO = re.compile(r"^[a-z0-9_]{1,40}$")
 _ESPACOS = re.compile(r"\s+")  # em str, \s inclui \xa0 e outros espaços unicode
 
 
@@ -80,8 +81,16 @@ class ClienteEmbeddings:
                 "OpenAI recusou a chave (AuthenticationError)"
             ) from None
         except openai.APIStatusError as erro:
+            codigo = getattr(erro, "code", None)
+            # `code` é um identificador curto (ex.: insufficient_quota); só se mostra
+            # se tiver essa forma, para nunca deixar passar texto livre do SDK
+            extra = (
+                f", code={codigo}"
+                if isinstance(codigo, str) and _RE_CODIGO.match(codigo)
+                else ""
+            )
             raise ErroEmbeddings(
-                f"OpenAI devolveu erro HTTP {erro.status_code} ({type(erro).__name__})"
+                f"OpenAI devolveu erro HTTP {erro.status_code} ({type(erro).__name__}{extra})"
             ) from None
         except openai.APIConnectionError as erro:
             raise ErroEmbeddings(

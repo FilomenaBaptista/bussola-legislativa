@@ -187,3 +187,32 @@ def test_config_nao_mostra_a_chave_e_le_o_preco(monkeypatch):
     monkeypatch.setenv("EMBEDDING_PRECO_USD_POR_MILHAO", "0")
     with pytest.raises(ValueError, match="> 0"):
         carregar_config()
+
+
+def test_erro_429_mostra_o_code_curto_mas_nunca_texto_livre():
+    import httpx
+    import openai
+
+    def sdk_que_falha(codigo, mensagem):
+        class Explode:
+            def __init__(self):
+                self.embeddings = self
+
+            def create(self, **kw):
+                req = httpx.Request("POST", "https://api.openai.com/v1/embeddings")
+                resp = httpx.Response(429, request=req)
+                raise openai.RateLimitError(
+                    mensagem, response=resp, body={"code": codigo, "message": mensagem}
+                )
+
+        return Explode()
+
+    with pytest.raises(emb.ErroEmbeddings, match="429.*code=insufficient_quota"):
+        emb.ClienteEmbeddings(
+            "k", MODELO, cliente=sdk_que_falha("insufficient_quota", "x")
+        ).gerar(["a"])
+    with pytest.raises(emb.ErroEmbeddings) as info:
+        emb.ClienteEmbeddings(
+            "k", MODELO, cliente=sdk_que_falha("sk-SEGREDO com espaços", "sk-SEGREDO")
+        ).gerar(["a"])
+    assert "SEGREDO" not in str(info.value) and "code=" not in str(info.value)
