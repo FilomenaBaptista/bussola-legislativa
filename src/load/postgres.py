@@ -276,6 +276,26 @@ def carregar_tudo(conn, processado: Path, temas_yaml: Path) -> Iterator[ResumoCa
         )
 
 
+def aplicar_sql(conn, pasta: Path) -> list[str]:
+    """Aplica `sql/NN_*.sql` por ordem de nome, um ficheiro por transação.
+
+    Os ficheiros são idempotentes (IF NOT EXISTS / CREATE OR REPLACE), por isso
+    pode correr-se as vezes que for preciso. Devolve os nomes aplicados.
+    """
+    ficheiros = sorted(Path(pasta).glob("[0-9][0-9]_*.sql"))
+    if not ficheiros:
+        raise FileNotFoundError(f"sem ficheiros sql/NN_*.sql em {pasta}")
+    aplicados = []
+    for f in ficheiros:
+        try:
+            with conn, conn.cursor() as cur:
+                cur.execute(f.read_text(encoding="utf-8"))
+        except psycopg2.Error as erro:
+            raise ErroCarga(f"{f.name}: revertido ({_mensagem_erro(erro)})") from None
+        aplicados.append(f.name)
+    return aplicados
+
+
 def contagens(conn) -> dict[str, int]:
     """`count(*)` por tabela (identificadores fixos, não vêm de input)."""
     resultado = {}

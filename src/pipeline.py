@@ -62,6 +62,9 @@ def construir_parser() -> argparse.ArgumentParser:
         help="não regista as contagens em ingestao_log (não liga à base)",
     )
 
+    sub.add_parser(
+        "init-db", help="aplica sql/01..04 (idempotente: IF NOT EXISTS, sem DROP)"
+    )
     sub.add_parser("load", help="carrega data/processado/ e temas.yaml no Postgres")
     return parser
 
@@ -213,6 +216,17 @@ def transformar(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def inicializar_db(cfg: Config) -> int:
+    """Cria/atualiza o schema aplicando os ficheiros de `sql/` por ordem."""
+    conn = pg.conectar(cfg.database_url)
+    try:
+        for nome in pg.aplicar_sql(conn, cfg.sql_dir):
+            log.info("init-db: aplicado %s", nome)
+    finally:
+        conn.close()
+    return 0
+
+
 def carregar(cfg: Config) -> int:
     """Carrega o processado no Postgres (upsert) e mostra as contagens por tabela."""
     conn = pg.conectar(cfg.database_url)
@@ -265,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
             return extrair(args, cfg)
         if args.comando == "transform":
             return transformar(args, cfg)
+        if args.comando == "init-db":
+            return inicializar_db(cfg)
         if args.comando == "load":
             return carregar(cfg)
     except (ValueError, FileNotFoundError, pg.ErroLigacao, pg.ErroCarga) as erro:

@@ -142,3 +142,7 @@ def test_load_sem_processado_da_erro_2_sem_tocar_na_base(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline.pg, "conectar", lambda url: Ligacao())
     monkeypatch.setattr(pipeline, "carregar_config", lambda: cfg_transform(tmp_path))
     assert pipeline.main(["load"]) == 2
+
+
+def test_parser_init_db():
+    assert pipeline.construir_parser().parse_args(["init-db"]).comando == "init-db"

@@ -223,3 +223,65 @@ def test_config_nao_mostra_database_url_no_repr(monkeypatch):
         and "SEGREDO123" not in str(cfg)
     )
     assert isinstance(cfg, Config)
+
+
+# ------------------------------------------------------------------ init-db
+
+
+class LigacaoSql:
+    def __init__(self, falhar_em=None):
+        self.executados: list[str] = []
+        self.falhar_em = falhar_em
+        self.commits = self.rollbacks = 0
+
+    def cursor(self):
+        return self
+
+    def execute(self, texto):
+        if self.falhar_em and self.falhar_em in texto:
+            raise psycopg2.ProgrammingError("erro simulado")
+        self.executados.append(texto)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, tipo, valor, tb):
+        if tipo:
+            self.rollbacks += 1
+        else:
+            self.commits += 1
+        return False
+
+
+def test_aplicar_sql_por_ordem_de_nome_um_ficheiro_por_transacao(tmp_path):
+    for nome in ("03_c.sql", "01_a.sql", "02_b.sql", "notas.txt", "x_nao.sql"):
+        (tmp_path / nome).write_text(f"-- {nome}", encoding="utf-8")
+    conn = LigacaoSql()
+    assert pg.aplicar_sql(conn, tmp_path) == ["01_a.sql", "02_b.sql", "03_c.sql"]
+    assert conn.executados == ["-- 01_a.sql", "-- 02_b.sql", "-- 03_c.sql"]
+    assert conn.commits == 6  # cursor + ligação por ficheiro
+
+
+def test_aplicar_sql_para_no_primeiro_erro_sem_vazar_nada(tmp_path):
+    (tmp_path / "01_a.sql").write_text("OK", encoding="utf-8")
+    (tmp_path / "02_b.sql").write_text("FALHA", encoding="utf-8")
+    (tmp_path / "03_c.sql").write_text("OK", encoding="utf-8")
+    conn = LigacaoSql(falhar_em="FALHA")
+    with pytest.raises(pg.ErroCarga, match="02_b.sql: revertido"):
+        pg.aplicar_sql(conn, tmp_path)
+    assert conn.executados == ["OK"]
+
+
+def test_sql_do_repositorio_e_idempotente_e_nao_destrutivo():
+    from src.config import RAIZ
+
+    ficheiros = sorted((RAIZ / "sql").glob("[0-9][0-9]_*.sql"))
+    assert [f.name[:2] for f in ficheiros] == ["01", "02", "03", "04"]
+    for f in ficheiros:
+        codigo = " ".join(
+            linha.split("--")[0] for linha in f.read_text(encoding="utf-8").splitlines()
+        ).upper()
+        for proibido in ("DROP ", "TRUNCATE", "DELETE "):
+            assert proibido not in codigo, f"{f.name}: {proibido}"
+        sem_ok = codigo.replace("CREATE TABLE IF NOT EXISTS", "")
+        assert "CREATE TABLE" not in sem_ok

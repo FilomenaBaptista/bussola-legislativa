@@ -29,6 +29,7 @@ class Config:
     processado_dir: Path = RAIZ / "data" / "processado"
     quarentena_dir: Path = RAIZ / "data" / "quarentena"
     temas_yaml: Path = RAIZ / "config" / "temas.yaml"
+    sql_dir: Path = RAIZ / "sql"
     # segredo: fora do repr para nunca aparecer em logs nem tracebacks
     database_url: str | None = field(default=None, repr=False)
 
