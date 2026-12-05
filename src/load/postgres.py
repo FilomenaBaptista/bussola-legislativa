@@ -169,6 +169,37 @@ def _mensagem_erro(erro: psycopg2.Error) -> str:
     return ": ".join(str(p) for p in partes if p)
 
 
+class LigacaoResiliente:
+    """Ligação que se reabre uma vez se a base a fechar a meio (pooler do Supabase).
+
+    Só repete operações idempotentes (leituras e gravações guardadas por
+    `tema_id IS NULL`); a segunda falha sobe como erro.
+    """
+
+    def __init__(self, url: str | None) -> None:
+        self._url = url
+        self.conn = conectar(url)
+        self.reconexoes = 0
+
+    def chamar(self, funcao, *args, **kwargs):
+        try:
+            return funcao(self.conn, *args, **kwargs)
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            self.reconexoes += 1
+            log.warning(
+                "ligação à base perdida; a reabrir e repetir (%dª vez)", self.reconexoes
+            )
+            self.fechar()
+            self.conn = conectar(self._url)
+            return funcao(self.conn, *args, **kwargs)
+
+    def fechar(self) -> None:
+        try:
+            self.conn.close()
+        except psycopg2.Error:
+            pass
+
+
 # ---------------------------------------------------------------- upsert
 
 

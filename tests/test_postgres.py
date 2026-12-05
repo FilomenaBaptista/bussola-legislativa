@@ -302,3 +302,58 @@ def test_temas_yaml_do_repositorio_tem_17_temas_completos():
     assert not next(t for t in temas if t["nome"] == "Comunicações e Radiodifusão")[
         "critico"
     ]
+
+
+# ------------------------------------------------------------ ligação resiliente
+
+
+def test_ligacao_resiliente_reabre_e_repete_uma_vez(monkeypatch):
+    abertas = []
+
+    class Conn:
+        def __init__(self):
+            self.fechada = False
+
+        def close(self):
+            self.fechada = True
+
+    def conectar(url):
+        abertas.append(Conn())
+        return abertas[-1]
+
+    monkeypatch.setattr(pg, "conectar", conectar)
+    lig = pg.LigacaoResiliente("x")
+    tentativas = []
+
+    def operacao(conn, valor):
+        tentativas.append(conn)
+        if len(tentativas) == 1:
+            raise psycopg2.OperationalError("server closed the connection unexpectedly")
+        return valor * 2
+
+    assert lig.chamar(operacao, 21) == 42
+    assert lig.reconexoes == 1 and len(abertas) == 2 and abertas[0].fechada
+    assert tentativas[0] is abertas[0] and tentativas[1] is abertas[1]
+
+
+def test_ligacao_resiliente_nao_esconde_a_segunda_falha_nem_erros_de_dados(monkeypatch):
+    class Conn:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pg, "conectar", lambda url: Conn())
+    lig = pg.LigacaoResiliente("x")
+
+    def sempre_cai(conn):
+        raise psycopg2.OperationalError("caiu")
+
+    with pytest.raises(psycopg2.OperationalError):
+        lig.chamar(sempre_cai)
+    assert lig.reconexoes == 1  # tentou uma vez, não em ciclo
+
+    def erro_de_dados(conn):
+        raise psycopg2.IntegrityError("violação")
+
+    with pytest.raises(psycopg2.IntegrityError):
+        lig.chamar(erro_de_dados)
+    assert lig.reconexoes == 1  # erros que não são de ligação não reabrem nada

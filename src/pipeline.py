@@ -401,16 +401,16 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
     tema de maior score (e a margem para o 2.º). Retomável: só vê `tema_id IS NULL`."""
     if args.lote < 1:
         raise ValueError("--lote tem de ser >= 1")
-    conn = pg.conectar(cfg.database_url)
+    lig = pg.LigacaoResiliente(cfg.database_url)
     iniciado = datetime.now(UTC)
     total = tokens_total = embebidas = 0
     try:
-        temas = pg.ler_embeddings_temas(conn)
+        temas = lig.chamar(pg.ler_embeddings_temas)
         matriz_temas = np.array([t["vetor"] for t in temas])
         cliente = emb.ClienteEmbeddings(cfg.openai_api_key, cfg.modelo_embedding)
         n_lote = 0
         while True:
-            props = pg.ler_proposicoes_pendentes(conn, args.lote, por_id=True)
+            props = lig.chamar(pg.ler_proposicoes_pendentes, args.lote, por_id=True)
             if not props:
                 break
             n_lote += 1
@@ -434,10 +434,20 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
                     props, tema_idx, scores, margens, vetores, strict=True
                 )
             ]
-            gravadas = pg.gravar_classificacoes(conn, linhas)
+            reconexoes = lig.reconexoes
+            gravadas = lig.chamar(pg.gravar_classificacoes, linhas)
             if gravadas != len(props):
-                raise pg.ErroCarga(
-                    f"lote {n_lote}: gravei {gravadas} de {len(props)} (parei, nada forçado)"
+                if lig.reconexoes == reconexoes:
+                    raise pg.ErroCarga(
+                        f"lote {n_lote}: gravei {gravadas} de {len(props)} (parei, nada forçado)"
+                    )
+                # a 1.ª tentativa pode ter chegado à base antes de a ligação cair: as
+                # linhas em falta (se as houver) continuam sem tema e entram no próximo lote
+                log.warning(
+                    "lote %d: %d de %d gravadas após reconexão",
+                    n_lote,
+                    gravadas,
+                    len(props),
                 )
             total += gravadas
             tokens_total += tokens
@@ -459,8 +469,8 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
             cfg.preco_embedding_usd_milhao,
             custo,
         )
-        pg.registar_log(
-            conn,
+        lig.chamar(
+            pg.registar_log,
             etapa="classify",
             recurso="proposicoes",
             janela_inicio=None,
@@ -477,12 +487,13 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
                     "lotes": n_lote,
                     "embebidas": embebidas,
                     "limiar": None,
+                    "reconexoes": lig.reconexoes,
                 }
             ),
             iniciado_em=iniciado,
         )
     finally:
-        conn.close()
+        lig.fechar()
     return 0
 
 
@@ -643,6 +654,11 @@ def main(argv: list[str] | None = None) -> int:
             return gerar_amostra(args, cfg)
         if args.comando == "load":
             return carregar(cfg)
+    except pg.psycopg2.Error as erro:
+        log.error(
+            "erro na base: %s", pg._mensagem_erro(erro)
+        )  # nunca str(erro): pode ter o host
+        return 2
     except (
         ValueError,
         FileNotFoundError,
