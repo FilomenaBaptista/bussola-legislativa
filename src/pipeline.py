@@ -68,7 +68,7 @@ def construir_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser(
-        "init-db", help="aplica sql/01..05 (idempotente: IF NOT EXISTS, sem DROP)"
+        "init-db", help="aplica sql/01..06 (idempotente: IF NOT EXISTS, sem DROP)"
     )
     et = sub.add_parser(
         "embed-temas",
