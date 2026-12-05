@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -26,6 +26,11 @@ class Config:
     raw_dir: Path
     log_dir: Path
     log_nivel: str
+    processado_dir: Path = RAIZ / "data" / "processado"
+    quarentena_dir: Path = RAIZ / "data" / "quarentena"
+    temas_yaml: Path = RAIZ / "config" / "temas.yaml"
+    # segredo: fora do repr para nunca aparecer em logs nem tracebacks
+    database_url: str | None = field(default=None, repr=False)
 
 
 def _inteiro(nome: str, padrao: int) -> int:
@@ -63,4 +68,5 @@ def carregar_config() -> Config:
         raw_dir=RAIZ / "data" / "raw",
         log_dir=RAIZ / "data" / "logs",
         log_nivel=os.getenv("LOG_NIVEL", "INFO").upper(),
+        database_url=os.getenv("DATABASE_URL") or None,
     )
