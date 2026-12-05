@@ -4,10 +4,10 @@
 # Se uma descrição mudar depois de o embedding existir, o embedding fica desatualizado.
 temas:
   - nome: Saúde
-    descricao: "Saúde pública e privada: SUS, planos de saúde, medicamentos, vacinas, hospitais, doenças, saúde mental, vigilância sanitária e profissões da saúde."
+    descricao: "Saúde pública e privada: SUS, planos de saúde, medicamentos, vacinas, hospitais, doenças específicas, saúde mental, vigilância sanitária, alimentos e aditivos, profissões da saúde, e cuidado e alta hospitalar de pessoas idosas."
     critico: false
   - nome: Tributário
-    descricao: "Impostos, taxas, contribuições e benefícios fiscais: IRPF, ICMS, IPI, reforma tributária, isenções, imposto sobre grandes fortunas e lucros e dividendos."
+    descricao: "Somente impostos, taxas e benefícios fiscais: IRPF, ICMS, IPI, reforma tributária, isenções, imposto sobre grandes fortunas e lucros e dividendos."
     critico: true
   - nome: Trabalho e Previdência
     descricao: "Relações de trabalho e seguridade social: CLT, jornada, salário mínimo, sindicatos, aposentadorias, pensões, INSS e FGTS."
@@ -19,28 +19,28 @@ temas:
     descricao: "Proteção ambiental e clima: florestas, água, resíduos, licenciamento ambiental, fauna, energia limpa e mudanças climáticas."
     critico: false
   - nome: Educação
-    descricao: "Ensino básico, superior e técnico: escolas, universidades, FUNDEB, merenda, ENEM, professores e financiamento estudantil."
+    descricao: "Ensino básico, superior e técnico: escolas, universidades, FUNDEB, merenda, ENEM, professores e profissionais da educação, bullying nas escolas, financiamento estudantil e assistência estudantil."
     critico: false
   - nome: Segurança Pública
-    descricao: "Crimes, penas, polícias, sistema prisional, armas de fogo, Estatuto do Desarmamento, CACs, violência e justiça criminal: alterações ao Código Penal e Processual Penal."
+    descricao: "Crimes, penas, polícias, sistema prisional e prisões, armas de fogo, Estatuto do Desarmamento, CACs, violência, pessoas desaparecidas e justiça criminal: alterações ao Código Penal e Processual Penal. Não inclui segurança de produtos nem bullying escolar."
     critico: false
   - nome: Economia e Finanças
-    descricao: "Política econômica, sistema financeiro, bancos, crédito, juros, seguros e contratos de seguro, mercado de capitais, orçamento, dívida pública e defesa do consumidor financeiro."
+    descricao: "Política econômica, sistema financeiro, bancos, crédito, juros, seguros e contratos de seguro, mercado de capitais, orçamento, dívida pública, responsabilidade fiscal, LRF, metas fiscais, resultado primário, meios de pagamento, fraudes financeiras e defesa do consumidor financeiro."
     critico: true
   - nome: Infraestrutura e Saneamento
-    descricao: "Transportes, rodovias, ferrovias, portos, aeroportos, energia elétrica, petróleo e gás, saneamento básico, habitação e obras públicas."
+    descricao: "Transportes, Código de Trânsito, veículos, rodovias, passarelas, ferrovias, portos, aeroportos, energia elétrica, petróleo e gás, saneamento básico, habitação, obras públicas e denominação de obras de infraestrutura."
     critico: false
   - nome: Agronegócio
     descricao: "Agricultura e pecuária: crédito rural, defensivos agrícolas, terras rurais, exportações do campo, reforma agrária e cooperativas."
     critico: false
   - nome: Direitos e Cidadania
-    descricao: "Direitos de grupos específicos: crianças e adolescentes, mulheres, idosos, pessoas com deficiência, povos indígenas e tradicionais, igualdade racial e LGBTQIA+."
+    descricao: "Direitos de grupos específicos e cidadania: crianças e adolescentes, mulheres, idosos, pessoas com deficiência, povos indígenas e tradicionais, populações negras e quilombolas, igualdade racial, populações LGBTI+, direito do consumidor, proteção animal, combate à discriminação, memória e reparação."
     critico: false
   - nome: Comunicações e Radiodifusão
     descricao: "Radiodifusão sonora e de sons e imagens: emissoras de rádio e TV, rádios comunitárias, outorga ou renovação de permissão e concessão a emissoras, e telecomunicações."
     critico: false
   - nome: Relações Internacionais e Tratados
-    descricao: "Acordos, tratados, convenções e protocolos com outros países e organismos internacionais, política externa e defesa nacional."
+    descricao: "Somente acordos e tratados entre o Brasil e outros países ou organismos internacionais, política externa e defesa nacional. Não inclui protocolos ou políticas nacionais internas."
     critico: false
   - nome: Cultura, Turismo e Homenagens
     descricao: "Patrimônio e manifestações culturais, esporte, turismo, datas comemorativas, dias nacionais e títulos honoríficos a municípios ou pessoas."
@@ -49,7 +49,7 @@ temas:
     descricao: "Sistema eleitoral, partidos, propaganda eleitoral, financiamento de campanhas, emendas parlamentares, transparência e regras do Congresso."
     critico: false
   - nome: Administração Pública
-    descricao: "Servidores públicos, carreiras, concursos, licitações e contratos (Lei 14.133), estrutura dos órgãos e reforma administrativa."
+    descricao: "Servidores públicos, carreiras, concursos, licitações e contratos (Lei 14.133), estrutura dos órgãos, reforma administrativa, conselhos profissionais e registros públicos."
     critico: false
   - nome: Outros
     descricao: "Proposições que não se encaixam claramente em nenhum dos temas anteriores."
