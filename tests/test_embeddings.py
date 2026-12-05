@@ -251,3 +251,21 @@ def test_embeber_pendentes_trunca_ementas_gigantes_so_no_texto_enviado():
     props = [{"id": 1, "ementa": "a" * 50, "embedding": None}]
     emb.embeber_pendentes(props, cliente, max_caracteres=10)
     assert sdk.chamadas[0][1] == ["a" * 10] and props[0]["ementa"] == "a" * 50
+
+
+def test_config_limiares_de_confianca_por_defeito_e_validacao(monkeypatch):
+    monkeypatch.setattr("src.config.load_dotenv", lambda *a, **k: None)
+    for nome in ("CONFIANCA_ALTA_MARGEM", "CONFIANCA_MEDIA_MARGEM"):
+        monkeypatch.delenv(nome, raising=False)
+    cfg = carregar_config()
+    assert (cfg.confianca_alta_margem, cfg.confianca_media_margem) == (0.05, 0.02)
+    monkeypatch.setenv("CONFIANCA_ALTA_MARGEM", "0.10")
+    monkeypatch.setenv("CONFIANCA_MEDIA_MARGEM", "0.03")
+    cfg = carregar_config()
+    assert (cfg.confianca_alta_margem, cfg.confianca_media_margem) == (0.10, 0.03)
+    monkeypatch.setenv("CONFIANCA_MEDIA_MARGEM", "0.20")  # média >= alta
+    with pytest.raises(ValueError, match="0 < CONFIANCA_MEDIA_MARGEM"):
+        carregar_config()
+    monkeypatch.setenv("CONFIANCA_MEDIA_MARGEM", "abc")
+    with pytest.raises(ValueError, match="número"):
+        carregar_config()

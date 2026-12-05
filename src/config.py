@@ -37,6 +37,9 @@ class Config:
     modelo_embedding: str = "text-embedding-3-small"
     # US$ por milhão de tokens (confirmar em platform.openai.com; spec §8.3)
     preco_embedding_usd_milhao: float = 0.02
+    # tema_confianca (por margem 1.º-2.º tema): alta >= alta; media >= media; senão baixa
+    confianca_alta_margem: float = 0.05
+    confianca_media_margem: float = 0.02
 
 
 def _inteiro(nome: str, padrao: int) -> int:
@@ -62,6 +65,26 @@ def _preco() -> float:
     if valor <= 0:
         raise ValueError("EMBEDDING_PRECO_USD_POR_MILHAO tem de ser > 0")
     return valor
+
+
+def _limiares_confianca() -> dict[str, float]:
+    def ler(nome: str, padrao: str) -> float:
+        bruto = os.getenv(nome, padrao).strip()
+        try:
+            return float(bruto)
+        except ValueError as erro:
+            raise ValueError(
+                f"{nome} tem de ser um número, recebido {bruto!r}"
+            ) from erro
+
+    alta = ler("CONFIANCA_ALTA_MARGEM", "0.05")
+    media = ler("CONFIANCA_MEDIA_MARGEM", "0.02")
+    if not 0 < media < alta:
+        raise ValueError(
+            f"os limiares têm de cumprir 0 < CONFIANCA_MEDIA_MARGEM ({media}) "
+            f"< CONFIANCA_ALTA_MARGEM ({alta})"
+        )
+    return {"confianca_alta_margem": alta, "confianca_media_margem": media}
 
 
 def carregar_config() -> Config:
@@ -93,4 +116,5 @@ def carregar_config() -> Config:
             "OPENAI_EMBEDDING_MODEL", "text-embedding-3-small"
         ).strip(),
         preco_embedding_usd_milhao=_preco(),
+        **_limiares_confianca(),
     )
