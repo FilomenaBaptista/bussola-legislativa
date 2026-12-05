@@ -101,3 +101,76 @@ def test_csv_existente_nao_e_sobrescrito_sem_pedido_explicito(tmp_path):
     assert destino.read_text(encoding="utf-8") == "já preenchido"
     av.gravar_csv(destino, linhas, sobrescrever=True)
     assert "sigla_tipo" in destino.read_text(encoding="utf-8-sig")
+
+
+# ------------------------------------------------------------ avaliação v1 vs v2
+
+
+def _rot(i, tipo, correto):
+    return {"id": i, "sigla_tipo": tipo, "ementa": f"e{i}", "correto": correto}
+
+
+def _p(tema, margem, score=0.5):
+    return {"tema": tema, "score": score, "margem": margem}
+
+
+def test_comparar_acuracia_por_tipo_faixa_e_itens_que_mudaram():
+    rot = [
+        _rot(1, "PDL", "Com"),
+        _rot(2, "PL", "Saúde"),
+        _rot(3, "PL", "Saúde"),
+        _rot(4, "PL", "Edu"),
+    ]
+    v1 = {
+        1: _p("Com", 0.30),
+        2: _p("Saúde", 0.01),
+        3: _p("Edu", 0.03),
+        4: _p("Saúde", 0.10),
+    }
+    v2 = {
+        1: _p("Com", 0.30),
+        2: _p("Saúde", 0.06),
+        3: _p("Saúde", 0.04),
+        4: _p("Saúde", 0.01),
+    }
+    r = av.comparar(rot, v1, v2)
+    assert r["tabela"]["global"] == {"v1": (2, 4), "v2": (3, 4)}
+    assert r["tabela"]["PDL"] == {"v1": (1, 1), "v2": (1, 1)}
+    assert r["tabela"]["não-PDL"] == {"v1": (1, 3), "v2": (2, 3)}
+    por = {ln["faixa"]: ln for ln in r["faixas"]["não-PDL"]}
+    assert por[(0.0, 0.02)]["v1"] == (1, 1)  # item 2 na v1 (margem 0.01, certo)
+    assert por[(0.0, 0.02)]["v2"] == (0, 1)  # item 4 na v2 (margem 0.01, errado)
+    assert por[(0.05, float("inf"))]["v1"] == (0, 1) and por[(0.05, float("inf"))][
+        "v2"
+    ] == (1, 1)
+    assert [x["id"] for x in r["mudaram"]] == [2, 3] or [
+        x["id"] for x in r["mudaram"]
+    ] == [3]
+    assert r["confusoes"] == {("Edu", "Saúde"): 1}
+
+
+def test_ler_rotulada_recusa_rotulo_vazio_ou_invalido(tmp_path):
+    f = tmp_path / "r.csv"
+    f.write_text(
+        "id,sigla_tipo,ementa,tema,score,margem,tema_correto\n1,PL,x,A,0.5,0.1,A\n2,PL,y,A,0.5,0.1,\n3,PL,z,A,0.5,0.1,Inventado\n",
+        encoding="utf-8-sig",
+    )
+    with pytest.raises(ValueError, match="id 2.*id 3"):
+        av.ler_rotulada(f, {"A", "B"})
+    f.write_text(
+        "id,sigla_tipo,ementa,tema,score,margem,tema_correto,nota\n1,PL,x,A,0.5,0.1, B ,obs\n",
+        encoding="utf-8-sig",
+    )
+    assert (
+        av.ler_rotulada(f, {"A", "B"})[0]["correto"] == "B"
+    )  # aparado; coluna extra ignorada
+
+
+def test_ler_previsoes(tmp_path):
+    f = tmp_path / "v1.csv"
+    f.write_text(
+        "id,tema,score,margem\n7,Saúde,0.412300,0.020000\n", encoding="utf-8-sig"
+    )
+    assert av.ler_previsoes(f) == {
+        7: {"tema": "Saúde", "score": 0.4123, "margem": 0.02}
+    }

@@ -57,3 +57,85 @@ def gravar_csv(
                 }
             )
     return caminho
+
+
+# ---------------------------------------------------------------- avaliação v1 vs v2
+
+FAIXAS_MARGEM = ((0.0, 0.02), (0.02, 0.05), (0.05, float("inf")))
+
+
+def ler_rotulada(caminho: Path, temas_validos: set[str]) -> list[dict[str, Any]]:
+    """Lê a amostra preenchida. Recusa linhas sem rótulo ou com tema inexistente."""
+    with Path(caminho).open(encoding="utf-8-sig", newline="") as f:
+        linhas = list(csv.DictReader(f))
+    erros = [
+        f"id {r['id']}: {r['tema_correto']!r}"
+        for r in linhas
+        if r["tema_correto"].strip() not in temas_validos
+    ]
+    if erros:
+        raise ValueError("tema_correto vazio ou inválido: " + "; ".join(erros[:5]))
+    return [
+        {
+            "id": int(r["id"]),
+            "sigla_tipo": r["sigla_tipo"],
+            "ementa": r["ementa"],
+            "correto": r["tema_correto"].strip(),
+        }
+        for r in linhas
+    ]
+
+
+def ler_previsoes(caminho: Path) -> dict[int, dict[str, Any]]:
+    """`id, tema, score, margem` -> {id: {...}} (CSV das previsões v1)."""
+    with Path(caminho).open(encoding="utf-8-sig", newline="") as f:
+        return {
+            int(r["id"]): {
+                "tema": r["tema"],
+                "score": float(r["score"]),
+                "margem": float(r["margem"]),
+            }
+            for r in csv.DictReader(f)
+        }
+
+
+def _acc(itens: list[dict[str, Any]], versao: str) -> tuple[int, int]:
+    return sum(1 for x in itens if x[versao]["tema"] == x["correto"]), len(itens)
+
+
+def comparar(
+    rotuladas: list[dict[str, Any]],
+    v1: dict[int, dict[str, Any]],
+    v2: dict[int, dict[str, Any]],
+) -> dict[str, Any]:
+    """Acurácia global, por tipo e por faixa de margem, para v1 e v2, mais os itens
+    que mudaram de tema e as confusões que sobram na v2."""
+    itens = [{**r, "v1": v1[r["id"]], "v2": v2[r["id"]]} for r in rotuladas]
+    pdl = [x for x in itens if x["sigla_tipo"] == "PDL"]
+    nao = [x for x in itens if x["sigla_tipo"] != "PDL"]
+    grupos = {"global": itens, "PDL": pdl, "não-PDL": nao}
+    tabela = {nome: {v: _acc(g, v) for v in ("v1", "v2")} for nome, g in grupos.items()}
+
+    faixas = {}
+    for nome, g in (("não-PDL", nao), ("global", itens)):
+        faixas[nome] = []
+        for lo, hi in FAIXAS_MARGEM:
+            linha = {"faixa": (lo, hi)}
+            for v in ("v1", "v2"):
+                sel = [
+                    x for x in g if lo <= x[v]["margem"] < hi
+                ]  # faixa da margem DESSA versão
+                linha[v] = _acc(sel, v)
+            faixas[nome].append(linha)
+    mudaram = [x for x in itens if x["v1"]["tema"] != x["v2"]["tema"]]
+    confusoes: dict[tuple[str, str], int] = {}
+    for x in itens:
+        if x["v2"]["tema"] != x["correto"]:
+            chave = (x["correto"], x["v2"]["tema"])
+            confusoes[chave] = confusoes.get(chave, 0) + 1
+    return {
+        "tabela": tabela,
+        "faixas": faixas,
+        "mudaram": mudaram,
+        "confusoes": confusoes,
+    }

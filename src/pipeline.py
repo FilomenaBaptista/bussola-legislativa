@@ -9,13 +9,14 @@ import sys
 import time
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 
 from src.ai import avaliacao as av
 from src.ai import classify as cls
 from src.ai import embeddings as emb
-from src.config import Config, carregar_config
+from src.config import RAIZ, Config, carregar_config
 from src.extract import endpoints as ep
 from src.extract.client import ClienteCamara
 from src.extract.raw import ArmazemRaw
@@ -108,6 +109,14 @@ def construir_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "reclassify",
         help="recalcula tema/score/margem com os embeddings gravados (sem API, sem custo)",
+    )
+
+    av_ = sub.add_parser("avaliar", help="acurácia v1 vs v2 na amostra rotulada")
+    av_.add_argument(
+        "--rotulada", type=Path, default=RAIZ / "docs/avaliacao/amostra_v1_rotulada.csv"
+    )
+    av_.add_argument(
+        "--v1", type=Path, default=RAIZ / "data/avaliacao/v1_previsoes.csv"
     )
 
     am = sub.add_parser(
@@ -562,6 +571,60 @@ def reclassificar_tudo(cfg: Config) -> int:
     return 0
 
 
+def avaliar_versoes(args: argparse.Namespace, cfg: Config) -> int:
+    """Compara as previsões v1 (CSV guardado) com as v2 (base atual) na amostra rotulada."""
+    temas_validos = {t["nome"] for t in pg.ler_temas(cfg.temas_yaml)}
+    rotuladas = av.ler_rotulada(args.rotulada, temas_validos)
+    v1 = av.ler_previsoes(args.v1)
+    conn = pg.conectar(cfg.database_url)
+    try:
+        v2 = {
+            x["id"]: {"tema": x["tema"], "score": x["score"], "margem": x["margem"]}
+            for x in pg.ler_classificadas(conn)
+        }
+    finally:
+        conn.close()
+    r = av.comparar(rotuladas, v1, v2)
+
+    def fmt(par: tuple[int, int]) -> str:
+        return (
+            f"{par[0]:>2}/{par[1]:<2} = {100 * par[0] / par[1]:5.1f}%"
+            if par[1]
+            else "   -        "
+        )
+
+    log.info("--- acurácia na amostra de %d (v1 -> v2) ---", len(rotuladas))
+    for nome, d in r["tabela"].items():
+        log.info("%-8s v1 %s | v2 %s", nome, fmt(d["v1"]), fmt(d["v2"]))
+    for nome, linhas in r["faixas"].items():
+        log.info("--- por faixa de margem (%s; margem da própria versão) ---", nome)
+        for ln in linhas:
+            lo, hi = ln["faixa"]
+            rotulo = f">= {lo:.2f}" if hi == float("inf") else f"{lo:.2f} a {hi:.2f}"
+            log.info("margem %-11s v1 %s | v2 %s", rotulo, fmt(ln["v1"]), fmt(ln["v2"]))
+    log.info(
+        "--- %d itens da amostra mudaram de tema (v1 -> v2) ---", len(r["mudaram"])
+    )
+    for x in r["mudaram"]:
+        antes = "certo" if x["v1"]["tema"] == x["correto"] else "errado"
+        depois = "certo" if x["v2"]["tema"] == x["correto"] else "errado"
+        log.info(
+            "[%s %s] v1 %s (%s) -> v2 %s (%s) | correto: %s",
+            x["sigla_tipo"],
+            x["id"],
+            x["v1"]["tema"],
+            antes,
+            x["v2"]["tema"],
+            depois,
+            x["correto"],
+        )
+        log.info("      %s", x["ementa"][:130].replace("\n", " "))
+    log.info("--- erros que sobram na v2 (correto -> previsto) ---")
+    for (certo, prev), n in sorted(r["confusoes"].items(), key=lambda kv: -kv[1]):
+        log.info("  %d  %s -> %s", n, certo, prev)
+    return 0
+
+
 def _tabela_percentis(titulo: str, valores: list[float]) -> None:
     p = cls.percentis(valores)
     if not p:
@@ -717,6 +780,8 @@ def main(argv: list[str] | None = None) -> int:
             return classificar_teste(args, cfg)
         if args.comando == "reclassify":
             return reclassificar_tudo(cfg)
+        if args.comando == "avaliar":
+            return avaliar_versoes(args, cfg)
         if args.comando == "amostra":
             return gerar_amostra(args, cfg)
         if args.comando == "load":
