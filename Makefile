@@ -1,6 +1,6 @@
 PY ?= python
 
-.PHONY: test lint fmt
+.PHONY: test lint fmt init-db
 
 test:
 	$(PY) -m pytest -q
@@ -10,3 +10,6 @@ lint:
 
 fmt:
 	$(PY) -m ruff format src tests notebooks
+
+init-db:
+	$(PY) -m src.pipeline init-db
