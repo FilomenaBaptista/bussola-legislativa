@@ -1,1 +1,324 @@
-"""Engine PostgreSQL e upserts idempotentes."""
+"""Ligação ao Postgres (psycopg2) e upserts idempotentes.
+
+`INSERT ... ON CONFLICT DO UPDATE` em lotes, com uma transação por lote. O
+UPDATE só corre quando alguma coluna mudou (`IS DISTINCT FROM`): re-executar a
+carga sobre os mesmos dados não altera nenhuma linha. Nomes de tabelas e
+colunas vêm das constantes deste módulo (via `psycopg2.sql.Identifier`) e os
+valores vão sempre como parâmetros — nunca concatenados.
+
+A `DATABASE_URL` é um segredo: nunca é registada nem aparece em mensagens de erro.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import psycopg2
+import yaml
+from psycopg2.extras import execute_values
+
+log = logging.getLogger(__name__)
+
+TAMANHO_LOTE = 500
+_RE_IDENT = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+class ErroLigacao(RuntimeError):
+    """Falha ao ligar à base (mensagem sem host, utilizador nem palavra-passe)."""
+
+
+class ErroCarga(RuntimeError):
+    """Falha num lote; o lote foi revertido (rollback)."""
+
+
+@dataclass(frozen=True)
+class Tabela:
+    nome: str
+    colunas: tuple[str, ...]
+    conflito: tuple[str, ...]
+    # colunas atualizadas em conflito; vazio => DO NOTHING
+    atualizar: tuple[str, ...] = ()
+    com_atualizado_em: bool = False
+
+
+TABELAS: dict[str, Tabela] = {
+    t.nome: t
+    for t in (
+        Tabela(
+            "partidos",
+            ("id", "sigla", "nome", "uri"),
+            ("id",),
+            ("sigla", "nome", "uri"),
+            True,
+        ),
+        Tabela(
+            "deputados",
+            ("id", "nome", "partido_id", "sigla_uf", "id_legislatura", "email", "uri"),
+            ("id",),
+            ("nome", "partido_id", "sigla_uf", "id_legislatura", "email", "uri"),
+            True,
+        ),
+        # `embedding` fica de fora de propósito: não se mexe em embeddings gravados
+        Tabela(
+            "temas",
+            ("nome", "descricao", "critico"),
+            ("nome",),
+            ("descricao", "critico"),
+        ),
+        # colunas de IA (tema_id, tema_score, embedding, ...) nunca são atualizadas aqui
+        Tabela(
+            "proposicoes",
+            ("id", "sigla_tipo", "numero", "ano", "ementa", "data_apresentacao", "uri"),
+            ("id",),
+            ("sigla_tipo", "numero", "ano", "ementa", "data_apresentacao", "uri"),
+            True,
+        ),
+        Tabela(
+            "votacoes",
+            ("id", "data", "descricao", "aprovacao", "sigla_orgao", "uri"),
+            ("id",),
+            ("data", "descricao", "aprovacao", "sigla_orgao", "uri"),
+        ),
+        Tabela(
+            "votacoes_proposicoes",
+            ("votacao_id", "proposicao_id"),
+            ("votacao_id", "proposicao_id"),
+        ),
+        Tabela(
+            "despesas",
+            (
+                "deputado_id",
+                "ano",
+                "mes",
+                "tipo_despesa",
+                "fornecedor",
+                "cnpj_cpf",
+                "data_documento",
+                "valor_documento",
+                "valor_glosa",
+                "valor_liquido",
+                "cod_documento",
+            ),
+            ("deputado_id", "cod_documento"),
+            (
+                "ano",
+                "mes",
+                "tipo_despesa",
+                "fornecedor",
+                "cnpj_cpf",
+                "data_documento",
+                "valor_documento",
+                "valor_glosa",
+                "valor_liquido",
+            ),
+        ),
+    )
+}
+
+# ordem de carga (spec.md §7): dimensões antes dos factos
+ORDEM_CARGA = (
+    "partidos",
+    "deputados",
+    "temas",
+    "proposicoes",
+    "votacoes",
+    "votacoes_proposicoes",
+    "despesas",
+)
+
+
+@dataclass
+class ResumoCarga:
+    tabela: str
+    enviadas: int = 0
+    inseridas: int = 0
+    atualizadas: int = 0
+
+    @property
+    def inalteradas(self) -> int:
+        return self.enviadas - self.inseridas - self.atualizadas
+
+
+# ---------------------------------------------------------------- ligação
+
+
+def conectar(url: str | None):
+    """Abre a ligação. Os erros nunca incluem a URL nem dados da ligação."""
+    if not url:
+        raise ErroLigacao("DATABASE_URL não está definida (ver .env.example)")
+    try:
+        return psycopg2.connect(url, connect_timeout=15)
+    except psycopg2.Error as erro:
+        raise ErroLigacao(
+            f"falha ao ligar ao Postgres ({type(erro).__name__}); "
+            "verifique a DATABASE_URL no .env"
+        ) from None
+
+
+def _mensagem_erro(erro: psycopg2.Error) -> str:
+    primaria = getattr(getattr(erro, "diag", None), "message_primary", None)
+    detalhe = getattr(getattr(erro, "diag", None), "message_detail", None)
+    partes = [type(erro).__name__, primaria, detalhe]
+    return ": ".join(str(p) for p in partes if p)
+
+
+# ---------------------------------------------------------------- upsert
+
+
+def _ident(nome: str) -> str:
+    """Identificador entre aspas. Só aceita nomes das constantes deste módulo."""
+    if not _RE_IDENT.match(nome):
+        raise ValueError(f"identificador SQL inválido: {nome!r}")
+    return f'"{nome}"'
+
+
+def construir_sql(t: Tabela) -> str:
+    """INSERT ... ON CONFLICT com `VALUES %s` para o execute_values."""
+    cols = ", ".join(_ident(c) for c in t.colunas)
+    conflito = ", ".join(_ident(c) for c in t.conflito)
+    base = f"INSERT INTO {_ident(t.nome)} ({cols}) VALUES %s ON CONFLICT ({conflito}) "
+    if not t.atualizar:
+        return base + "DO NOTHING RETURNING true"
+    sets = [f"{_ident(c)} = EXCLUDED.{_ident(c)}" for c in t.atualizar]
+    if t.com_atualizado_em:
+        sets.append("atualizado_em = now()")
+    antigas = ", ".join(f"{_ident(t.nome)}.{_ident(c)}" for c in t.atualizar)
+    novas = ", ".join(f"EXCLUDED.{_ident(c)}" for c in t.atualizar)
+    return (
+        base
+        + f"DO UPDATE SET {', '.join(sets)} "
+        + f"WHERE ROW({antigas}) IS DISTINCT FROM ROW({novas}) "
+        + "RETURNING (xmax = 0)"
+    )
+
+
+def upsert(
+    conn, t: Tabela, linhas: list[dict[str, Any]], tamanho_lote: int = TAMANHO_LOTE
+) -> ResumoCarga:
+    """Upsert em lotes; cada lote numa transação própria (rollback se falhar)."""
+    resumo = ResumoCarga(t.nome)
+    instrucao = construir_sql(t)
+    for i in range(0, len(linhas), tamanho_lote):
+        lote = linhas[i : i + tamanho_lote]
+        valores = [tuple(linha.get(c) for c in t.colunas) for linha in lote]
+        try:
+            with conn, conn.cursor() as cur:  # `with conn`: commit ou rollback do lote
+                devolvidas = execute_values(
+                    cur, instrucao, valores, page_size=len(valores), fetch=True
+                )
+        except psycopg2.Error as erro:
+            raise ErroCarga(
+                f"{t.nome}: lote {i // tamanho_lote + 1} revertido ({_mensagem_erro(erro)})"
+            ) from None
+        resumo.enviadas += len(lote)
+        resumo.inseridas += sum(1 for (inserida,) in devolvidas if inserida)
+        resumo.atualizadas += sum(1 for (inserida,) in devolvidas if not inserida)
+    return resumo
+
+
+# ---------------------------------------------------------------- entradas
+
+
+def ler_jsonl(caminho: Path) -> list[dict[str, Any]]:
+    with Path(caminho).open(encoding="utf-8") as f:
+        return [json.loads(linha) for linha in f if linha.strip()]
+
+
+def ler_temas(caminho: Path) -> list[dict[str, Any]]:
+    """Temas de `config/temas.yaml` (sem embedding; a descrição pode estar vazia)."""
+    doc = yaml.safe_load(Path(caminho).read_text(encoding="utf-8")) or {}
+    temas, vistos = [], set()
+    for item in doc.get("temas", []):
+        nome = str(item.get("nome") or "").strip()
+        if not nome:
+            raise ValueError("tema sem nome em temas.yaml")
+        if nome in vistos:
+            raise ValueError(f"tema repetido em temas.yaml: {nome!r}")
+        vistos.add(nome)
+        temas.append(
+            {
+                "nome": nome,
+                "descricao": str(item.get("descricao") or "").strip(),
+                "critico": bool(item.get("critico", False)),
+            }
+        )
+    return temas
+
+
+def _linhas_da_tabela(nome: str, processado: Path, temas_yaml: Path) -> list[dict]:
+    if nome == "temas":
+        return ler_temas(temas_yaml)
+    return ler_jsonl(Path(processado) / f"{nome}.jsonl")
+
+
+def carregar_tudo(conn, processado: Path, temas_yaml: Path) -> Iterator[ResumoCarga]:
+    """Carrega todas as tabelas pela ordem do spec. Falha antes de tocar na base
+    se faltar algum ficheiro processado."""
+    em_falta = [
+        n
+        for n in ORDEM_CARGA
+        if n != "temas" and not (Path(processado) / f"{n}.jsonl").exists()
+    ]
+    if em_falta:
+        raise FileNotFoundError(
+            f"processado em falta: {', '.join(em_falta)} (corra `transform` primeiro)"
+        )
+    for nome in ORDEM_CARGA:
+        yield upsert(
+            conn, TABELAS[nome], _linhas_da_tabela(nome, processado, temas_yaml)
+        )
+
+
+def contagens(conn) -> dict[str, int]:
+    """`count(*)` por tabela (identificadores fixos, não vêm de input)."""
+    resultado = {}
+    with conn, conn.cursor() as cur:
+        for nome in (*ORDEM_CARGA, "ingestao_log"):
+            cur.execute(f"SELECT count(*) FROM {_ident(nome)}")
+            resultado[nome] = cur.fetchone()[0]
+    return resultado
+
+
+# ---------------------------------------------------------------- ingestao_log
+
+
+def registar_log(
+    conn,
+    *,
+    etapa: str,
+    recurso: str | None,
+    janela_inicio: date | None,
+    janela_fim: date | None,
+    lidos: int | None,
+    validos: int | None,
+    quarentena: int | None,
+    estado: str,
+    mensagem: str | None = None,
+    iniciado_em: datetime | None = None,
+) -> None:
+    """Acrescenta uma linha a `ingestao_log` (uma transação própria)."""
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO ingestao_log (etapa, recurso, janela_inicio, janela_fim, "
+            "lidos, validos, quarentena, estado, mensagem, iniciado_em, terminado_em) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())",
+            (
+                etapa,
+                recurso,
+                janela_inicio,
+                janela_fim,
+                lidos,
+                validos,
+                quarentena,
+                estado,
+                mensagem,
+                iniciado_em or datetime.now(UTC),
+            ),
+        )
