@@ -106,14 +106,19 @@ class ClienteEmbeddings:
 
 
 def embeber_pendentes(
-    props: list[dict[str, Any]], cliente: ClienteEmbeddings, max_caracteres: int = 8000
+    props: list[dict[str, Any]],
+    cliente: ClienteEmbeddings | None,
+    max_caracteres: int = 8000,
 ) -> tuple[list[list[float]], int]:
     """Vetor de cada proposição, na mesma ordem. As que já têm `embedding` gravado
-    reutilizam-no (nunca se recalcula); só as restantes vão à API, numa chamada."""
+    reutilizam-no (nunca se recalcula); só as restantes vão à API, numa chamada.
+    `cliente` pode ser None se todas já tiverem embedding."""
     vetores: list[list[float] | None] = [p.get("embedding") for p in props]
     em_falta = [i for i, v in enumerate(vetores) if v is None]
     if not em_falta:
         return vetores, 0  # type: ignore[return-value]
+    if cliente is None:
+        raise ErroEmbeddings("há ementas por embeber mas não há cliente da API")
     textos = [normalizar_texto(props[i]["ementa"])[:max_caracteres] for i in em_falta]
     lote = cliente.gerar(textos)
     for i, v in zip(em_falta, lote.vetores, strict=True):

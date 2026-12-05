@@ -476,13 +476,19 @@ def classificar_pendentes(lote: int, cfg: Config) -> dict:
     try:
         temas = lig.chamar(pg.ler_embeddings_temas)
         matriz_temas = np.array([t["vetor"] for t in temas])
-        cliente = emb.ClienteEmbeddings(cfg.openai_api_key, cfg.modelo_embedding)
+        cliente = (
+            None  # só se cria (e só então exige a chave) quando há ementas a embeber
+        )
         n_lote = 0
         while True:
             props = lig.chamar(pg.ler_proposicoes_pendentes, lote, por_id=True)
             if not props:
                 break
             n_lote += 1
+            if cliente is None and any(p["embedding"] is None for p in props):
+                cliente = emb.ClienteEmbeddings(
+                    cfg.openai_api_key, cfg.modelo_embedding
+                )
             vetores, tokens = emb.embeber_pendentes(
                 props, cliente, MAX_CARACTERES_EMENTA
             )
