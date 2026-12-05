@@ -285,3 +285,20 @@ def test_sql_do_repositorio_e_idempotente_e_nao_destrutivo():
             assert proibido not in codigo, f"{f.name}: {proibido}"
         sem_ok = codigo.replace("CREATE TABLE IF NOT EXISTS", "")
         assert "CREATE TABLE" not in sem_ok
+
+
+def test_temas_yaml_do_repositorio_tem_17_temas_completos():
+    from src.config import RAIZ
+
+    temas = pg.ler_temas(RAIZ / "config" / "temas.yaml")
+    assert len(temas) == 17 and temas[-1]["nome"] == "Outros"
+    assert all(t["descricao"] for t in temas)
+    assert {t["nome"] for t in temas if t["critico"]} == {
+        "Tributário",
+        "Trabalho e Previdência",
+        "Tecnologia e IA",
+        "Economia e Finanças",
+    }
+    assert not next(t for t in temas if t["nome"] == "Comunicações e Radiodifusão")[
+        "critico"
+    ]

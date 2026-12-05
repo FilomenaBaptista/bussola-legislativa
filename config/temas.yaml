@@ -1,15 +1,56 @@
-# Taxonomia de temas v1 (prd.md §8).
-# TODO: escrever a descrição (1-2 frases) de cada tema e marcar os críticos.
+# Taxonomia de temas v1: 17 temas (prd.md §8).
+# `critico: true` marca os temas que disparam o alerta do n8n.
+# A descrição é o que se embebe ("{nome}: {descricao}"): mantê-la discriminativa.
+# Se uma descrição mudar depois de o embedding existir, o embedding fica desatualizado.
 temas:
-  - {nome: "Saúde", descricao: "", critico: false}
-  - {nome: "Tributário", descricao: "", critico: false}
-  - {nome: "Trabalho e Previdência", descricao: "", critico: false}
-  - {nome: "Tecnologia e IA", descricao: "", critico: false}
-  - {nome: "Meio Ambiente", descricao: "", critico: false}
-  - {nome: "Educação", descricao: "", critico: false}
-  - {nome: "Segurança Pública", descricao: "", critico: false}
-  - {nome: "Economia e Finanças", descricao: "", critico: false}
-  - {nome: "Infraestrutura e Saneamento", descricao: "", critico: false}
-  - {nome: "Agronegócio", descricao: "", critico: false}
-  - {nome: "Direitos e Cidadania", descricao: "", critico: false}
-  - {nome: "Outros", descricao: "", critico: false}
+  - nome: Saúde
+    descricao: "Saúde pública e privada: SUS, planos de saúde, medicamentos, vacinas, hospitais, doenças, saúde mental, vigilância sanitária e profissões da saúde."
+    critico: false
+  - nome: Tributário
+    descricao: "Impostos, taxas, contribuições e benefícios fiscais: IRPF, ICMS, IPI, reforma tributária, isenções, imposto sobre grandes fortunas e lucros e dividendos."
+    critico: true
+  - nome: Trabalho e Previdência
+    descricao: "Relações de trabalho e seguridade social: CLT, jornada, salário mínimo, sindicatos, aposentadorias, pensões, INSS e FGTS."
+    critico: true
+  - nome: Tecnologia e IA
+    descricao: "Inteligência artificial, proteção de dados, internet, plataformas digitais, cibersegurança, criptoativos e inovação. Não inclui radiodifusão."
+    critico: true
+  - nome: Meio Ambiente
+    descricao: "Proteção ambiental e clima: florestas, água, resíduos, licenciamento ambiental, fauna, energia limpa e mudanças climáticas."
+    critico: false
+  - nome: Educação
+    descricao: "Ensino básico, superior e técnico: escolas, universidades, FUNDEB, merenda, ENEM, professores e financiamento estudantil."
+    critico: false
+  - nome: Segurança Pública
+    descricao: "Crimes, penas, polícias, sistema prisional, armas, violência e justiça criminal: alterações ao Código Penal e Processual Penal."
+    critico: false
+  - nome: Economia e Finanças
+    descricao: "Política econômica, sistema financeiro, bancos, crédito, juros, seguros, mercado de capitais, orçamento, dívida pública e defesa do consumidor financeiro."
+    critico: true
+  - nome: Infraestrutura e Saneamento
+    descricao: "Transportes, rodovias, ferrovias, portos, aeroportos, energia elétrica, petróleo e gás, saneamento básico, habitação e obras públicas."
+    critico: false
+  - nome: Agronegócio
+    descricao: "Agricultura e pecuária: crédito rural, defensivos agrícolas, terras rurais, exportações do campo, reforma agrária e cooperativas."
+    critico: false
+  - nome: Direitos e Cidadania
+    descricao: "Direitos de grupos específicos: crianças e adolescentes, mulheres, idosos, pessoas com deficiência, povos indígenas e tradicionais, igualdade racial e LGBTQIA+."
+    critico: false
+  - nome: Comunicações e Radiodifusão
+    descricao: "Atos de outorga, renovação, autorização e concessão de rádio e TV, rádios comunitárias, telecomunicações e serviços de radiodifusão sonora e de sons e imagens."
+    critico: false
+  - nome: Relações Internacionais e Tratados
+    descricao: "Acordos, tratados, convenções e protocolos com outros países e organismos internacionais, política externa e defesa nacional."
+    critico: false
+  - nome: Cultura, Turismo e Homenagens
+    descricao: "Patrimônio e manifestações culturais, esporte, turismo, datas comemorativas, dias nacionais e títulos honoríficos a municípios ou pessoas."
+    critico: false
+  - nome: Política, Eleições e Transparência
+    descricao: "Sistema eleitoral, partidos, propaganda eleitoral, financiamento de campanhas, emendas parlamentares, transparência e regras do Congresso."
+    critico: false
+  - nome: Administração Pública
+    descricao: "Servidores públicos, carreiras, concursos, licitações e contratos (Lei 14.133), estrutura dos órgãos e reforma administrativa."
+    critico: false
+  - nome: Outros
+    descricao: "Proposições que não se encaixam claramente em nenhum dos temas anteriores."
+    critico: false
