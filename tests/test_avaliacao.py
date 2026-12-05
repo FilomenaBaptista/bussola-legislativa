@@ -189,3 +189,30 @@ def test_ids_de_csv_le_varios_ficheiros(tmp_path):
     a.write_text("id,x\n1,a\n2,b\n", encoding="utf-8-sig")
     b.write_text("id,x\n2,c\n9,d\n", encoding="utf-8-sig")
     assert av.ids_de_csv([a, b]) == {1, 2, 9}
+
+
+def test_comparar_devolve_erros_com_nota_e_saldo_das_mudancas():
+    rot = [
+        {**_rot(1, "PL", "A"), "nota": "ambígua"},
+        {**_rot(2, "PL", "A"), "nota": ""},
+        {**_rot(3, "PL", "A"), "nota": ""},
+        {**_rot(4, "PL", "A"), "nota": ""},
+    ]
+    v1 = {1: _p("B", 0.1), 2: _p("A", 0.1), 3: _p("B", 0.1), 4: _p("A", 0.1)}
+    v2 = {1: _p("B", 0.1), 2: _p("C", 0.1), 3: _p("A", 0.1), 4: _p("A", 0.1)}
+    r = av.comparar(rot, v1, v2)
+    assert r["saldo"] == {
+        "errado_para_certo": 1,
+        "certo_para_errado": 1,
+        "errado_para_outro_errado": 0,
+    }
+    assert [(e["id"], e["nota"]) for e in r["erros"]] == [(1, "ambígua"), (2, "")]
+
+
+def test_ler_rotulada_guarda_a_nota(tmp_path):
+    f = tmp_path / "r.csv"
+    f.write_text(
+        "id,sigla_tipo,ementa,tema,score,margem,tema_correto,nota\n1,PL,x,A,0.5,0.1,A,duvidoso\n",
+        encoding="utf-8-sig",
+    )
+    assert av.ler_rotulada(f, {"A"})[0]["nota"] == "duvidoso"

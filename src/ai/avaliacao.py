@@ -97,6 +97,7 @@ def ler_rotulada(caminho: Path, temas_validos: set[str]) -> list[dict[str, Any]]
             "sigla_tipo": r["sigla_tipo"],
             "ementa": r["ementa"],
             "correto": r["tema_correto"].strip(),
+            "nota": (r.get("nota") or "").strip(),
         }
         for r in linhas
     ]
@@ -149,9 +150,25 @@ def comparar(
         if x["v2"]["tema"] != x["correto"]:
             chave = (x["correto"], x["v2"]["tema"])
             confusoes[chave] = confusoes.get(chave, 0) + 1
+    erros = [x for x in itens if x["v2"]["tema"] != x["correto"]]
+    saldo = {
+        "errado_para_certo": 0,
+        "certo_para_errado": 0,
+        "errado_para_outro_errado": 0,
+    }
+    for x in mudaram:
+        antes, depois = x["v1"]["tema"] == x["correto"], x["v2"]["tema"] == x["correto"]
+        if not antes and depois:
+            saldo["errado_para_certo"] += 1
+        elif antes and not depois:
+            saldo["certo_para_errado"] += 1
+        else:
+            saldo["errado_para_outro_errado"] += 1
     return {
         "tabela": tabela,
         "faixas": faixas,
         "mudaram": mudaram,
         "confusoes": confusoes,
+        "erros": erros,
+        "saldo": saldo,
     }

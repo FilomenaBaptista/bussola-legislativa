@@ -113,7 +113,11 @@ def construir_parser() -> argparse.ArgumentParser:
 
     av_ = sub.add_parser("avaliar", help="acurácia v1 vs v2 na amostra rotulada")
     av_.add_argument(
-        "--rotulada", type=Path, default=RAIZ / "docs/avaliacao/amostra_v1_rotulada.csv"
+        "--rotulada",
+        type=Path,
+        nargs="+",
+        default=[RAIZ / "docs/avaliacao/amostra_v1_rotulada.csv"],
+        help="uma ou mais amostras rotuladas (mais de uma => também o combinado não-PDL)",
     )
     av_.add_argument(
         "--v1", type=Path, default=RAIZ / "data/avaliacao/v1_previsoes.csv"
@@ -585,10 +589,57 @@ def reclassificar_tudo(cfg: Config) -> int:
     return 0
 
 
+def _fmt_acc(par: tuple[int, int]) -> str:
+    return f"{par[0]:>2}/{par[1]:<2} = {100 * par[0] / par[1]:5.1f}%" if par[1] else "   -        "
+
+
+def _imprimir_avaliacao(r: dict, titulo: str, n: int, detalhe: bool) -> None:
+    log.info("=== %s (n=%d) ===", titulo, n)
+    for nome, d in r["tabela"].items():
+        log.info("%-8s v1 %s | v2 %s", nome, _fmt_acc(d["v1"]), _fmt_acc(d["v2"]))
+    for nome, linhas in r["faixas"].items():
+        log.info("por faixa de margem (%s; margem da própria versão):", nome)
+        for ln in linhas:
+            lo, hi = ln["faixa"]
+            rotulo = f">= {lo:.2f}" if hi == float("inf") else f"{lo:.2f} a {hi:.2f}"
+            log.info(
+                "  margem %-11s v1 %s | v2 %s", rotulo, _fmt_acc(ln["v1"]), _fmt_acc(ln["v2"])
+            )
+    sd = r["saldo"]
+    log.info(
+        "mudaram de tema: %d | errado->certo %d | certo->errado %d | errado->outro errado %d "
+        "| saldo líquido %+d",
+        len(r["mudaram"]),
+        sd["errado_para_certo"],
+        sd["certo_para_errado"],
+        sd["errado_para_outro_errado"],
+        sd["errado_para_certo"] - sd["certo_para_errado"],
+    )
+    if not detalhe:
+        return
+    for x in r["mudaram"]:
+        antes = "certo" if x["v1"]["tema"] == x["correto"] else "errado"
+        depois = "certo" if x["v2"]["tema"] == x["correto"] else "errado"
+        log.info(
+            "  mudou [%s %s] v1 %s (%s) -> v2 %s (%s) | correto: %s",
+            x["sigla_tipo"], x["id"], x["v1"]["tema"], antes, x["v2"]["tema"], depois, x["correto"],
+        )
+    log.info("erros da v2 (%d):", len(r["erros"]))
+    for x in r["erros"]:
+        log.info(
+            "  [%s %s] margem %.3f | previsto: %s | correto: %s",
+            x["sigla_tipo"], x["id"], x["v2"]["margem"], x["v2"]["tema"], x["correto"],
+        )
+        log.info("      ementa: %s", x["ementa"].replace("
+", " "))
+        if x["nota"]:
+            log.info("      nota: %s", x["nota"])
+
+
 def avaliar_versoes(args: argparse.Namespace, cfg: Config) -> int:
-    """Compara as previsões v1 (CSV guardado) com as v2 (base atual) na amostra rotulada."""
+    """Compara as previsões v1 (CSV guardado) com as v2 (base atual) nas amostras rotuladas.
+    Com mais de uma amostra, mostra também o combinado dos não-PDL."""
     temas_validos = {t["nome"] for t in pg.ler_temas(cfg.temas_yaml)}
-    rotuladas = av.ler_rotulada(args.rotulada, temas_validos)
     v1 = av.ler_previsoes(args.v1)
     conn = pg.conectar(cfg.database_url)
     try:
@@ -598,44 +649,17 @@ def avaliar_versoes(args: argparse.Namespace, cfg: Config) -> int:
         }
     finally:
         conn.close()
-    r = av.comparar(rotuladas, v1, v2)
-
-    def fmt(par: tuple[int, int]) -> str:
-        return (
-            f"{par[0]:>2}/{par[1]:<2} = {100 * par[0] / par[1]:5.1f}%"
-            if par[1]
-            else "   -        "
-        )
-
-    log.info("--- acurácia na amostra de %d (v1 -> v2) ---", len(rotuladas))
-    for nome, d in r["tabela"].items():
-        log.info("%-8s v1 %s | v2 %s", nome, fmt(d["v1"]), fmt(d["v2"]))
-    for nome, linhas in r["faixas"].items():
-        log.info("--- por faixa de margem (%s; margem da própria versão) ---", nome)
-        for ln in linhas:
-            lo, hi = ln["faixa"]
-            rotulo = f">= {lo:.2f}" if hi == float("inf") else f"{lo:.2f} a {hi:.2f}"
-            log.info("margem %-11s v1 %s | v2 %s", rotulo, fmt(ln["v1"]), fmt(ln["v2"]))
-    log.info(
-        "--- %d itens da amostra mudaram de tema (v1 -> v2) ---", len(r["mudaram"])
-    )
-    for x in r["mudaram"]:
-        antes = "certo" if x["v1"]["tema"] == x["correto"] else "errado"
-        depois = "certo" if x["v2"]["tema"] == x["correto"] else "errado"
-        log.info(
-            "[%s %s] v1 %s (%s) -> v2 %s (%s) | correto: %s",
-            x["sigla_tipo"],
-            x["id"],
-            x["v1"]["tema"],
-            antes,
-            x["v2"]["tema"],
-            depois,
-            x["correto"],
-        )
-        log.info("      %s", x["ementa"][:130].replace("\n", " "))
-    log.info("--- erros que sobram na v2 (correto -> previsto) ---")
-    for (certo, prev), n in sorted(r["confusoes"].items(), key=lambda kv: -kv[1]):
-        log.info("  %d  %s -> %s", n, certo, prev)
+    todas: list[dict] = []
+    for caminho in args.rotulada:
+        rotuladas = av.ler_rotulada(caminho, temas_validos)
+        todas += rotuladas
+        _imprimir_avaliacao(av.comparar(rotuladas, v1, v2), Path(caminho).name, len(rotuladas), True)
+    if len(args.rotulada) > 1:
+        ids = [x["id"] for x in todas]
+        if len(ids) != len(set(ids)):
+            raise ValueError("há ids repetidos entre as amostras: o combinado seria enviesado")
+        nao_pdl = [x for x in todas if x["sigla_tipo"] != "PDL"]
+        _imprimir_avaliacao(av.comparar(nao_pdl, v1, v2), "COMBINADO não-PDL", len(nao_pdl), False)
     return 0
 
 
