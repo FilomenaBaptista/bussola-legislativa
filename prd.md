@@ -94,7 +94,11 @@ Dois analistas leem o site da Câmara manualmente para montar um relatório sema
 
 ## 8. Taxonomia de temas (v1)
 
-Saúde · Tributário · Trabalho e Previdência · Tecnologia e IA · Meio Ambiente · Educação · Segurança Pública · Economia e Finanças · Infraestrutura e Saneamento · Agronegócio · Direitos e Cidadania · Outros
+Saúde · Tributário · Trabalho e Previdência · Tecnologia e IA · Meio Ambiente · Educação · Segurança Pública · Economia e Finanças · Infraestrutura e Saneamento · Agronegócio · Direitos e Cidadania · **Comunicações e Radiodifusão** · **Relações Internacionais e Tratados** · **Cultura, Turismo e Homenagens** · **Política, Eleições e Transparência** · **Administração Pública** · Outros
+
+**17 temas** (12 iniciais + 5 novos, a negrito). Os PDL ficam no escopo da v1.
+
+> **Achado (backfill de 04/11 a 03/12/2026, 683 proposições):** 299 PDL "Aprova o ato que…" são atos de radiodifusão (outorga, renovação, autorização), ou seja **44% do corpus** e 93% dos PDL; 208 deram entrada no mesmo dia (12/11, PDL n.º 1036–1243). Sem um tema próprio iriam para "Outros" ou, pior, para "Tecnologia e IA" (as ementas dizem "em tecnologia digital"). Daí "Comunicações e Radiodifusão". Os outros quatro temas novos cobrem lacunas vistas nas ementas sem tema: tratados internacionais (PDL "Aprova o texto do Acordo…"), homenagens e datas comemorativas, regras eleitorais e transparência, e organização do serviço público. Detalhe e números no `spec.md` §17.
 
 > Cada tema recebe uma descrição de 1–2 frases para gerar um embedding mais discriminativo. Definir limiar mínimo de similaridade; abaixo dele → "Outros".
 

@@ -484,7 +484,17 @@ FROM proposicoes;
 - **Não sabemos se é convenção da API ou sinal invertido.** Decisão: guardar `valor_documento`, `valor_glosa` e `valor_liquido` como vêm, sem `CHECK` em `valor_liquido`; validar apenas `valor_documento > 0`; indicadores usam `valor_documento`.
 - Um `CHECK (valor_liquido > 0)` rejeitaria ~95% dos dados. Reabrir a interpretação se algum indicador precisar do líquido.
 
+### Achado: PDL de radiodifusão dominam o corpus (backfill 04/11–03/12/2026)
+
+- Das 683 proposições guardadas (PL, PLP, PEC, PDL, MPV): **PDL = 321 (47,0%)**, PL = 316, PLP = 40, MPV = 5, PEC = 1.
+- Dos 321 PDL, **299 (93%) são "Aprova o ato que…" sobre radiodifusão** (renova permissão 76, renova outorga 74, autoriza associação 64, renova autorização 46, renova concessão 21, outorga permissão/concessão 9, outros 9), isto é, **43,8% de todo o corpus**. Os restantes PDL: 7 "Aprova o texto do/da…" (acordos e tratados), 11 "Susta…" e 3 "Revoga o Decreto Legislativo…".
+- O pico semanal de 09/11 (284 proposições) é um único dia: **12/11, 218 proposições, 208 delas PDL** com números contíguos 1036–1243. Entrada em bloco real, não artefacto da extração.
+- Sem duplicados reais: 0 ids repetidos e 0 `(tipo, numero, ano)` repetidos; as 3 ementas idênticas com ids diferentes são proposições distintas. `ano = 0` não ocorre nestes 5 tipos.
+- Consequência para a taxonomia: os 12 temas iniciais não cobrem este grupo. Passámos a **17 temas** (ver `prd.md` §8). Com palavras-chave grosseiras (não é classificação), 66 das 362 proposições não-PDL ficaram sem tema e 47% encaixavam em mais de um: as descrições dos temas têm de ter âmbito explícito, sobretudo "Direitos e Cidadania".
+
 ### Outras limitações observadas
+
+- Ementas com `?` literal: 2 de 683 (0,3%). A API já envia o byte `?` (o raw não tem U+FFFD nem ` ` no sítio): 6 casos `nº?200` (espaço perdido a montante) numa PLP e `Nh?nore` num PDL (letra perdida num nome próprio, irrecuperável). A ementa guardada fica como vem; qualquer normalização é só no texto enviado para embeddings.
 
 - `/deputados` devolve só a legislatura 57 (513): despesas de ex-deputados não são cobertas.
 - Votações da janela de 7 dias concentraram-se num único dia (2026-12-02); não assumir distribuição uniforme.
