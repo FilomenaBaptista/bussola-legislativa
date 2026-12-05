@@ -9,4 +9,4 @@ lint:
 	$(PY) -m ruff check .
 
 fmt:
-	$(PY) -m ruff format .
+	$(PY) -m ruff format src tests notebooks

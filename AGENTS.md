@@ -12,6 +12,7 @@ Pipeline ETL com IA que ingere dados abertos da Câmara dos Deputados, guarda-os
 
 1. **Nunca** escrever, mostrar ou fazer commit de segredos (API keys, connection strings, tokens). Usar `.env` e `python-dotenv`. Manter `.env.example` sem valores reais.
 2. **Nunca** apagar ou alterar ficheiros em `data/raw/`. O raw é a fonte para re-transformar.
+   - **Única exceção:** `python -m src.pipeline extract --force`, que volta a pedir à API e substitui (escrita atómica) apenas as páginas do recurso/janela pedidos. Só com o flag explícito; nunca apagar, e nunca usar sem a utilizadora saber que o raw dessa janela será reescrito.
 3. **Idempotência**: toda carga usa upsert. Re-executar não pode duplicar dados.
 4. **Custo de IA**: nunca correr embeddings/LLM em massa sem antes testar com `--limite 10` e reportar tokens e custo estimado. Nunca recalcular embeddings já gravados.
 5. **Sem alterações destrutivas no banco** (`DROP`, `TRUNCATE`, `DELETE` sem `WHERE`) sem confirmação explícita da utilizadora.
@@ -37,7 +38,7 @@ python -m src.pipeline run --incremental
 # Qualidade
 python -m pytest -q
 python -m ruff check .
-python -m ruff format .
+python -m ruff format src tests notebooks
 ```
 
 ## 4. Estrutura e responsabilidades
