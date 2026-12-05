@@ -382,15 +382,15 @@ def ler_proposicoes_pendentes(
 # gravada nunca é sobrescrita nem o embedding recalculado.
 SQL_GRAVAR_CLASSIFICACAO = (
     "UPDATE proposicoes AS p SET tema_id = v.tema_id, tema_score = v.score, "
-    "tema_margem = v.margem, embedding = v.emb::vector, "
+    "tema_margem = v.margem, tema_confianca = v.confianca, embedding = v.emb::vector, "
     "classificado_em = now(), modelo_embedding = v.modelo "
-    "FROM (VALUES %s) AS v(id, tema_id, score, margem, emb, modelo) "
+    "FROM (VALUES %s) AS v(id, tema_id, score, margem, confianca, emb, modelo) "
     "WHERE p.id = v.id AND p.tema_id IS NULL RETURNING p.id"
 )
 
 
 def gravar_classificacoes(conn, linhas: list[tuple]) -> int:
-    """(id, tema_id, score, margem, vetor_pgvector, modelo) numa transação.
+    """(id, tema_id, score, margem, confianca, vetor_pgvector, modelo) numa transação.
     Devolve quantas linhas foram realmente gravadas."""
     if not linhas:
         return 0
@@ -399,7 +399,7 @@ def gravar_classificacoes(conn, linhas: list[tuple]) -> int:
             cur,
             SQL_GRAVAR_CLASSIFICACAO,
             linhas,
-            template="(%s::int, %s::int, %s::real, %s::real, %s, %s)",
+            template="(%s::int, %s::int, %s::real, %s::real, %s::text, %s, %s)",
             page_size=len(linhas),
             fetch=True,
         )
@@ -410,12 +410,19 @@ def ler_embeddings_proposicoes(conn) -> list[dict[str, Any]]:
     """Proposições com embedding gravado e a classificação atual."""
     with conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT id, embedding::text, tema_id, tema_score, tema_margem FROM proposicoes "
-            "WHERE embedding IS NOT NULL ORDER BY id"
+            "SELECT id, embedding::text, tema_id, tema_score, tema_margem, tema_confianca "
+            "FROM proposicoes WHERE embedding IS NOT NULL ORDER BY id"
         )
         return [
-            {"id": i, "vetor": parse_vetor(e), "tema_id": t, "score": s, "margem": m}
-            for i, e, t, s, m in cur.fetchall()
+            {
+                "id": i,
+                "vetor": parse_vetor(e),
+                "tema_id": t,
+                "score": s,
+                "margem": m,
+                "confianca": c,
+            }
+            for i, e, t, s, m, c in cur.fetchall()
         ]
 
 
@@ -423,14 +430,14 @@ def ler_embeddings_proposicoes(conn) -> list[dict[str, Any]]:
 # em `embedding` nem `modelo_embedding`. Sem a guarda `tema_id IS NULL` de propósito.
 SQL_ATUALIZAR_CLASSIFICACAO = (
     "UPDATE proposicoes AS p SET tema_id = v.tema_id, tema_score = v.score, "
-    "tema_margem = v.margem, classificado_em = now() "
-    "FROM (VALUES %s) AS v(id, tema_id, score, margem) "
+    "tema_margem = v.margem, tema_confianca = v.confianca, classificado_em = now() "
+    "FROM (VALUES %s) AS v(id, tema_id, score, margem, confianca) "
     "WHERE p.id = v.id RETURNING p.id"
 )
 
 
 def atualizar_classificacoes(conn, linhas: list[tuple]) -> int:
-    """(id, tema_id, score, margem) numa transação; devolve as linhas atualizadas."""
+    """(id, tema_id, score, margem, confianca) numa transação; devolve as atualizadas."""
     if not linhas:
         return 0
     with conn, conn.cursor() as cur:
@@ -438,7 +445,7 @@ def atualizar_classificacoes(conn, linhas: list[tuple]) -> int:
             cur,
             SQL_ATUALIZAR_CLASSIFICACAO,
             linhas,
-            template="(%s::int, %s::int, %s::real, %s::real)",
+            template="(%s::int, %s::int, %s::real, %s::real, %s::text)",
             page_size=len(linhas),
             fetch=True,
         )
@@ -449,7 +456,8 @@ def ler_classificadas(conn) -> list[dict[str, Any]]:
     """Proposições já classificadas, com o nome do tema."""
     with conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT p.id, p.sigla_tipo, p.ementa, t.nome, p.tema_score, p.tema_margem "
+            "SELECT p.id, p.sigla_tipo, p.ementa, t.nome, p.tema_score, p.tema_margem, "
+            "p.tema_confianca "
             "FROM proposicoes p JOIN temas t ON t.id = p.tema_id ORDER BY p.id"
         )
         return [
@@ -460,8 +468,9 @@ def ler_classificadas(conn) -> list[dict[str, Any]]:
                 "tema": tema,
                 "score": s,
                 "margem": m,
+                "confianca": c,
             }
-            for i, tipo, e, tema, s, m in cur.fetchall()
+            for i, tipo, e, tema, s, m, c in cur.fetchall()
         ]
 
 

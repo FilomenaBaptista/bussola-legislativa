@@ -459,6 +459,9 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
                     temas[int(t)]["id"],
                     float(s),
                     float(m),
+                    cls.nivel_confianca(
+                        float(m), cfg.confianca_alta_margem, cfg.confianca_media_margem
+                    ),
                     emb.vetor_para_pgvector(v),
                     cfg.modelo_embedding,
                 )
@@ -529,6 +532,39 @@ def classificar_tudo(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def _imprimir_confianca(linhas: list[dict], cfg: Config) -> None:
+    """Distribuição por nível de confiança, e por confiança x tipo (PDL / não-PDL)."""
+    log.info(
+        "--- confiança (alta: margem >= %.2f | media: %.2f a %.2f | baixa: < %.2f) ---",
+        cfg.confianca_alta_margem,
+        cfg.confianca_media_margem,
+        cfg.confianca_alta_margem,
+        cfg.confianca_media_margem,
+    )
+    total = len(linhas) or 1
+    cont = Counter(x["confianca"] for x in linhas)
+    for nivel in (*cls.NIVEIS, None):
+        if nivel is None and not cont[None]:
+            continue
+        log.info(
+            "%-8s %4d  (%.1f%%)",
+            nivel or "sem nível",
+            cont[nivel],
+            100 * cont[nivel] / total,
+        )
+    log.info("%-8s %6s %9s %7s", "nível", "PDL", "não-PDL", "total")
+    for nivel in cls.NIVEIS:
+        pdl = sum(
+            1 for x in linhas if x["confianca"] == nivel and x["sigla_tipo"] == "PDL"
+        )
+        npdl = sum(
+            1 for x in linhas if x["confianca"] == nivel and x["sigla_tipo"] != "PDL"
+        )
+        log.info("%-8s %6d %9d %7d", nivel, pdl, npdl, pdl + npdl)
+    n_pdl = sum(1 for x in linhas if x["sigla_tipo"] == "PDL")
+    log.info("%-8s %6d %9d %7d", "TOTAL", n_pdl, len(linhas) - n_pdl, len(linhas))
+
+
 def reclassificar_tudo(cfg: Config) -> int:
     """Recalcula tema, score e margem a partir dos embeddings já gravados (temas e
     proposições). Não cria cliente da OpenAI: zero chamadas, zero custo."""
@@ -546,14 +582,18 @@ def reclassificar_tudo(cfg: Config) -> int:
         props = lig.chamar(pg.ler_embeddings_proposicoes)
         antigo = {p["id"]: p["tema_id"] for p in props}
         mudancas = cls.reclassificar(
-            props, [t["id"] for t in temas], np.array([t["vetor"] for t in temas])
+            props,
+            [t["id"] for t in temas],
+            np.array([t["vetor"] for t in temas]),
+            cfg.confianca_alta_margem,
+            cfg.confianca_media_margem,
         )
         gravadas = 0
         for i in range(0, len(mudancas), 500):
             gravadas += lig.chamar(pg.atualizar_classificacoes, mudancas[i : i + 500])
         trocas = Counter(
             (nomes_tema[antigo[i]], nomes_tema[t])
-            for i, t, _, _ in mudancas
+            for i, t, _, _, _ in mudancas
             if antigo[i] != t
         )
         log.info(
@@ -564,6 +604,7 @@ def reclassificar_tudo(cfg: Config) -> int:
         )
         for (de, para), n in trocas.most_common(12):
             log.info("  %3d  %s -> %s", n, de, para)
+        _imprimir_confianca(lig.chamar(pg.ler_classificadas), cfg)
         lig.chamar(
             pg.registar_log,
             etapa="classify",
@@ -739,6 +780,7 @@ def relatorio_classificacao(cfg: Config) -> int:
         len(linhas),
     )
 
+    _imprimir_confianca(linhas, cfg)
     radio = [
         x
         for x in linhas

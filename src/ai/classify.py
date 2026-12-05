@@ -65,13 +65,29 @@ def percentis(valores, pontos: tuple[int, ...] = PERCENTIS) -> dict[int, float]:
 TOLERANCIA = 1e-6  # score/margem gravados são REAL (float32)
 
 
+NIVEIS = ("alta", "media", "baixa")
+
+
+def nivel_confianca(margem: float, alta: float = 0.05, media: float = 0.02) -> str:
+    """alta: margem >= alta; media: media <= margem < alta; baixa: margem < media."""
+    if margem >= alta:
+        return "alta"
+    if margem >= media:
+        return "media"
+    return "baixa"
+
+
 def reclassificar(
-    props: list[dict], tema_ids: list[int], emb_temas: np.ndarray
-) -> list[tuple[int, int, float, float]]:
+    props: list[dict],
+    tema_ids: list[int],
+    emb_temas: np.ndarray,
+    alta: float = 0.05,
+    media: float = 0.02,
+) -> list[tuple[int, int, float, float, str]]:
     """Recalcula tema, score e margem com os embeddings já gravados (sem API).
 
     `props`: dicts com id, vetor e os valores atuais (tema_id, score, margem).
-    Devolve `(id, tema_id, score, margem)` só das linhas que realmente mudam, por
+    Devolve `(id, tema_id, score, margem, confianca)` só das linhas que mudam, por
     isso uma segunda execução sobre os mesmos dados devolve lista vazia.
     """
     if not props:
@@ -82,13 +98,15 @@ def reclassificar(
     mudancas = []
     for p, i, s, m in zip(props, idx, scores, margens, strict=True):
         novo_tema = tema_ids[int(i)]
+        nivel = nivel_confianca(float(m), alta, media)
         igual = (
             p["tema_id"] == novo_tema
+            and p.get("confianca") == nivel
             and p["score"] is not None
             and p["margem"] is not None
             and abs(p["score"] - s) <= TOLERANCIA
             and abs(p["margem"] - m) <= TOLERANCIA
         )
         if not igual:
-            mudancas.append((p["id"], novo_tema, float(s), float(m)))
+            mudancas.append((p["id"], novo_tema, float(s), float(m), nivel))
     return mudancas

@@ -95,6 +95,7 @@ def test_sql_de_gravacao_so_toca_em_proposicoes_sem_tema():
         "tema_id",
         "tema_score",
         "tema_margem",
+        "tema_confianca",
         "embedding",
         "classificado_em",
         "modelo_embedding",
@@ -124,19 +125,20 @@ def test_gravar_classificacoes_conta_as_linhas_realmente_gravadas(monkeypatch):
         ]  # a base só aceitou 2 (as outras já tinham tema)
 
     monkeypatch.setattr(pg, "execute_values", falso)
-    linhas = [(i, 1, 0.5, 0.1, "[0.1]", "m") for i in range(3)]
+    linhas = [(i, 1, 0.5, 0.1, "alta", "[0.1]", "m") for i in range(3)]
     assert pg.gravar_classificacoes(Conn(), linhas) == 2
     assert chamadas["page_size"] == 3 and chamadas["fetch"] is True
     assert pg.gravar_classificacoes(Conn(), []) == 0
 
 
-def _prop(i, vetor, tema_id=None, score=None, margem=None):
+def _prop(i, vetor, tema_id=None, score=None, margem=None, confianca=None):
     return {
         "id": i,
         "vetor": vetor,
         "tema_id": tema_id,
         "score": score,
         "margem": margem,
+        "confianca": confianca,
     }
 
 
@@ -159,6 +161,7 @@ def test_reclassificar_devolve_so_o_que_muda_e_e_idempotente():
             por_id[p["id"]][1],
             por_id[p["id"]][2],
             por_id[p["id"]][3],
+            por_id[p["id"]][4],
         )
         for p in props
     ]
@@ -169,7 +172,7 @@ def test_reclassificar_com_novos_embeddings_de_temas_muda_o_tema():
     ids = [10, 20, 30]
     p = _prop(1, [1.0, 0.0, 0.0])
     (m,) = cls.reclassificar([p], ids, TEMAS)
-    p.update(tema_id=m[1], score=m[2], margem=m[3])
+    p.update(tema_id=m[1], score=m[2], margem=m[3], confianca=m[4])
     assert m[1] == 10 and cls.reclassificar([p], ids, TEMAS) == []
     novos_temas = np.array(
         [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
@@ -187,3 +190,34 @@ def test_sql_de_atualizacao_nao_toca_em_embedding_nem_modelo():
     assert "embedding" not in sql and "modelo" not in sql
     assert "tema_id = v.tema_id" in sql and "tema_margem = v.margem" in sql
     assert not any(p in sql.upper() for p in ("DROP", "TRUNCATE", "DELETE"))
+
+
+def test_nivel_confianca_fronteiras_alta_media_baixa():
+    assert cls.nivel_confianca(0.05) == "alta" and cls.nivel_confianca(0.35) == "alta"
+    assert (
+        cls.nivel_confianca(0.0499) == "media" and cls.nivel_confianca(0.02) == "media"
+    )
+    assert (
+        cls.nivel_confianca(0.0199) == "baixa" and cls.nivel_confianca(0.0) == "baixa"
+    )
+
+
+def test_nivel_confianca_com_limiares_configuraveis():
+    assert cls.nivel_confianca(0.08, alta=0.10, media=0.04) == "media"
+    assert cls.nivel_confianca(0.03, alta=0.10, media=0.04) == "baixa"
+    assert cls.nivel_confianca(0.10, alta=0.10, media=0.04) == "alta"
+
+
+def test_reclassificar_preenche_confianca_e_so_a_muda_se_o_limiar_mudar():
+    ids = [10, 20, 30]
+    p = _prop(1, [1.0, 0.97, 0.0])  # margem ~0.0216 -> "media"
+    (m,) = cls.reclassificar([p], ids, TEMAS)
+    assert m[4] == "media"
+    p.update(tema_id=m[1], score=m[2], margem=m[3], confianca=m[4])
+    assert cls.reclassificar([p], ids, TEMAS) == []  # idempotente
+    # com outros limiares só a confiança muda: reaparece como atualização
+    (m2,) = cls.reclassificar([p], ids, TEMAS, alta=0.01, media=0.005)
+    assert m2[4] == "alta" and m2[1] == m[1]
+    # linha antiga sem confiança (NULL) também é preenchida
+    p["confianca"] = None
+    assert len(cls.reclassificar([p], ids, TEMAS)) == 1
