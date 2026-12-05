@@ -22,10 +22,10 @@ temas:
     descricao: "Ensino básico, superior e técnico: escolas, universidades, FUNDEB, merenda, ENEM, professores e financiamento estudantil."
     critico: false
   - nome: Segurança Pública
-    descricao: "Crimes, penas, polícias, sistema prisional, armas, violência e justiça criminal: alterações ao Código Penal e Processual Penal."
+    descricao: "Crimes, penas, polícias, sistema prisional, armas de fogo, Estatuto do Desarmamento, CACs, violência e justiça criminal: alterações ao Código Penal e Processual Penal."
     critico: false
   - nome: Economia e Finanças
-    descricao: "Política econômica, sistema financeiro, bancos, crédito, juros, seguros, mercado de capitais, orçamento, dívida pública e defesa do consumidor financeiro."
+    descricao: "Política econômica, sistema financeiro, bancos, crédito, juros, seguros e contratos de seguro, mercado de capitais, orçamento, dívida pública e defesa do consumidor financeiro."
     critico: true
   - nome: Infraestrutura e Saneamento
     descricao: "Transportes, rodovias, ferrovias, portos, aeroportos, energia elétrica, petróleo e gás, saneamento básico, habitação e obras públicas."
@@ -37,7 +37,7 @@ temas:
     descricao: "Direitos de grupos específicos: crianças e adolescentes, mulheres, idosos, pessoas com deficiência, povos indígenas e tradicionais, igualdade racial e LGBTQIA+."
     critico: false
   - nome: Comunicações e Radiodifusão
-    descricao: "Atos de outorga, renovação, autorização e concessão de rádio e TV, rádios comunitárias, telecomunicações e serviços de radiodifusão sonora e de sons e imagens."
+    descricao: "Radiodifusão sonora e de sons e imagens: emissoras de rádio e TV, rádios comunitárias, outorga ou renovação de permissão e concessão a emissoras, e telecomunicações."
     critico: false
   - nome: Relações Internacionais e Tratados
     descricao: "Acordos, tratados, convenções e protocolos com outros países e organismos internacionais, política externa e defesa nacional."
