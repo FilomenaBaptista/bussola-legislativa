@@ -245,3 +245,129 @@ def test_marcar_alertadas_so_atualiza_as_ainda_nao_alertadas(monkeypatch):
     assert pg.marcar_alertadas(Conn(), [3, 7, 9]) == [3, 7]
     assert visto["params"] == ([3, 7, 9],)
     assert pg.marcar_alertadas(Conn(), []) == []
+
+
+# ---------------------------------------------------------------- classify sem chave
+
+
+def test_classify_sem_pendentes_nao_exige_a_chave(monkeypatch):
+    import numpy as np
+
+    class Lig:
+        reconexoes = 0
+
+        def __init__(self, url):
+            pass
+
+        def chamar(self, fn, *a, **k):
+            if fn is pl.pg.ler_embeddings_temas:
+                return [{"vetor": [1.0, 0.0]}]
+            if fn is pl.pg.ler_proposicoes_pendentes:
+                return []
+            return None  # registar_log
+
+        def fechar(self):
+            pass
+
+    monkeypatch.setattr(pl.pg, "LigacaoResiliente", Lig)
+    cfg = SimpleNamespace(
+        database_url="x",
+        openai_api_key=None,  # sem chave
+        modelo_embedding="m",
+        preco_embedding_usd_milhao=0.02,
+        confianca_alta_margem=0.05,
+        confianca_media_margem=0.02,
+    )
+    r = pl.classificar_pendentes(100, cfg)
+    assert r["classificadas"] == 0 and r["custo_usd"] == 0
+    assert np is not None
+
+
+def test_classify_com_pendentes_sem_embedding_e_sem_chave_falha_sem_expor_nada(
+    monkeypatch,
+):
+    class Lig:
+        reconexoes = 0
+
+        def __init__(self, url):
+            pass
+
+        def chamar(self, fn, *a, **k):
+            if fn is pl.pg.ler_embeddings_temas:
+                return [{"id": 1, "vetor": [1.0, 0.0]}]
+            return [{"id": 5, "sigla_tipo": "PL", "ementa": "x", "embedding": None}]
+
+        def fechar(self):
+            pass
+
+    monkeypatch.setattr(pl.pg, "LigacaoResiliente", Lig)
+    cfg = SimpleNamespace(database_url="x", openai_api_key=None, modelo_embedding="m")
+    with pytest.raises(pl.emb.ErroEmbeddings, match="OPENAI_API_KEY"):
+        pl.classificar_pendentes(100, cfg)
+
+
+def test_embeber_pendentes_sem_cliente_so_funciona_se_todas_tem_embedding():
+    from src.ai import embeddings as emb
+
+    ok, tokens = emb.embeber_pendentes([{"embedding": [0.1], "ementa": "x"}], None)
+    assert ok == [[0.1]] and tokens == 0
+    with pytest.raises(emb.ErroEmbeddings):
+        emb.embeber_pendentes([{"embedding": None, "ementa": "x"}], None)
+
+
+# ---------------------------------------------------------------- SQL 09 / 10 e workflow
+
+
+def _codigo_sql(nome):
+    from src.config import RAIZ
+
+    texto = (RAIZ / "sql" / nome).read_text(encoding="utf-8")
+    return "\n".join(linha.split("--")[0] for linha in texto.splitlines())
+
+
+def test_view_de_alertas_limita_aos_ultimos_14_dias():
+    assert "p.data_apresentacao >=" in _codigo_sql("09_alertas.sql")
+    assert "- 14" in _codigo_sql("09_alertas.sql")
+
+
+def test_sql_09_funcao_security_definer_e_view_de_ingestao():
+    c = _codigo_sql("09_alertas.sql")
+    assert "FUNCTION marcar_alertadas(ids integer[])" in c
+    assert "SECURITY DEFINER" in c and "SET search_path" in c
+    assert "alertado_em IS NULL" in c
+    assert "CREATE OR REPLACE VIEW vw_ingestao_ultima" in c
+    assert "DISTINCT ON (etapa)" in c
+    assert "FROM PUBLIC" in c and "'anon'" in c  # fecha a API pública do Supabase
+
+
+def test_sql_10_papel_minimo_privilegio_sem_password_nem_acesso_a_tabelas():
+    c = _codigo_sql("10_papel_n8n.sql")
+    assert "CREATE ROLE n8n_alertas LOGIN" in c and "NOSUPERUSER" in c
+    assert "PASSWORD" not in c.upper()  # nenhuma password (nem placeholder) em código
+    assert (
+        "GRANT SELECT ON vw_alertas_pendentes, vw_ingestao_ultima TO n8n_alertas" in c
+    )
+    assert "GRANT EXECUTE ON FUNCTION marcar_alertadas(integer[]) TO n8n_alertas" in c
+    grants = [ln for ln in c.splitlines() if ln.strip().upper().startswith("GRANT")]
+    assert len(grants) == 3
+    assert not any("proposicoes" in g or "ALL TABLES" in g for g in grants)
+    assert "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM n8n_alertas" in c
+
+
+def test_workflow_diario():
+    from src.config import RAIZ
+
+    w = (RAIZ / ".github/workflows/pipeline_diario.yml").read_text(encoding="utf-8")
+    for parte in (
+        'cron: "0 9 * * *"',
+        "workflow_dispatch:",
+        'python-version: "3.11"',
+        "pip install -r requirements.txt",
+        "python -m src.pipeline run --incremental",
+        "secrets.DATABASE_URL",
+        "secrets.OPENAI_API_KEY",
+        "path: data/raw",
+        "retention-days: 30",
+    ):
+        assert parte in w
+    assert "sk-" not in w and "postgresql://" not in w

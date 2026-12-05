@@ -286,6 +286,7 @@ def test_sql_do_repositorio_e_idempotente_e_nao_destrutivo():
         "07",
         "08",
         "09",
+        "10",
     ]
     for f in ficheiros:
         codigo = " ".join(
