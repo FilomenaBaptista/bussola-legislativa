@@ -219,6 +219,7 @@ CREATE TABLE proposicoes (
     -- camada de IA
     tema_id            INTEGER REFERENCES temas(id),
     tema_score         REAL,
+    tema_margem        REAL,                    -- score do 1.º tema menos o do 2.º (sql/06)
     embedding          vector(1536),
     classificado_em    TIMESTAMPTZ,
     modelo_embedding   TEXT,
@@ -313,7 +314,8 @@ CREATE INDEX idx_despesas_dep    ON despesas (deputado_id, ano, mes);
 3. Enviar ementas em lote à API de embeddings (ex.: 100 por chamada)
 4. Calcular similaridade de cosseno com cada tema
 5. Atribuir o tema de maior similaridade; se `score < LIMIAR` → tema "Outros"
-6. Gravar `tema_id`, `tema_score`, `embedding`, `classificado_em`, `modelo_embedding`
+   (**o limiar ainda não está definido**: a primeira classificação grava sempre o tema de maior score e o limiar será decidido a partir da distribuição de scores e margens)
+6. Gravar `tema_id`, `tema_score`, `tema_margem` (score do 1.º tema menos o do 2.º; acrescentada porque o teste com 10 ementas mostrou margens de 0,004 a 0,03 em ementas ambíguas), `embedding`, `classificado_em`, `modelo_embedding`
 
 ### 8.2 Cosseno
 
@@ -328,6 +330,8 @@ def classificar(emb_props: np.ndarray, emb_temas: np.ndarray):
 ```
 
 > Alternativa: fazer o cálculo em SQL com `pgvector` (`1 - (embedding <=> t.embedding)`).
+
+> **Alterações ao modelo (Etapa 4):** `temas.descricao_hash` (`sql/05`: só recalcula o embedding de um tema se o texto ou o modelo mudar) e `proposicoes.tema_margem` (`sql/06`). O texto enviado à API é normalizado (` ` e espaços repetidos → um espaço); a ementa guardada não muda.
 
 ### 8.3 Controlo de custo
 
