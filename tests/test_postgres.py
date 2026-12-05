@@ -276,7 +276,16 @@ def test_sql_do_repositorio_e_idempotente_e_nao_destrutivo():
     from src.config import RAIZ
 
     ficheiros = sorted((RAIZ / "sql").glob("[0-9][0-9]_*.sql"))
-    assert [f.name[:2] for f in ficheiros] == ["01", "02", "03", "04", "05", "06"]
+    assert [f.name[:2] for f in ficheiros] == [
+        "01",
+        "02",
+        "03",
+        "04",
+        "05",
+        "06",
+        "07",
+        "08",
+    ]
     for f in ficheiros:
         codigo = " ".join(
             linha.split("--")[0] for linha in f.read_text(encoding="utf-8").splitlines()
@@ -357,3 +366,17 @@ def test_ligacao_resiliente_nao_esconde_a_segunda_falha_nem_erros_de_dados(monke
     with pytest.raises(psycopg2.IntegrityError):
         lig.chamar(erro_de_dados)
     assert lig.reconexoes == 1  # erros que não são de ligação não reabrem nada
+
+
+def test_views_com_colunas_de_ia_so_sao_definidas_no_08():
+    """Redefinir uma view com menos colunas falha; o init-db reaplica tudo."""
+    from src.config import RAIZ
+
+    def codigo(nome):
+        texto = (RAIZ / "sql" / nome).read_text(encoding="utf-8")
+        return "\n".join(linha.split("--")[0] for linha in texto.splitlines())
+
+    for view in ("vw_proposicoes_por_tema_semana", "vw_qualidade_classificacao"):
+        assert view not in codigo("03_views_indicadores.sql")
+        assert f"CREATE OR REPLACE VIEW {view}" in codigo("08_views_confianca.sql")
+    assert "tema_confianca" in codigo("08_views_confianca.sql")
