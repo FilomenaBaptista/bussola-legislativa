@@ -276,7 +276,7 @@ def test_sql_do_repositorio_e_idempotente_e_nao_destrutivo():
     from src.config import RAIZ
 
     ficheiros = sorted((RAIZ / "sql").glob("[0-9][0-9]_*.sql"))
-    assert [f.name[:2] for f in ficheiros] == ["01", "02", "03", "04"]
+    assert [f.name[:2] for f in ficheiros] == ["01", "02", "03", "04", "05"]
     for f in ficheiros:
         codigo = " ".join(
             linha.split("--")[0] for linha in f.read_text(encoding="utf-8").splitlines()
