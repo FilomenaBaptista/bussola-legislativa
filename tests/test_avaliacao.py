@@ -174,3 +174,20 @@ def test_ler_previsoes(tmp_path):
     assert av.ler_previsoes(f) == {
         7: {"tema": "Saúde", "score": 0.4123, "margem": 0.02}
     }
+
+
+def test_amostra_exclui_ids_ja_usados_e_e_reprodutivel():
+    b = base()
+    primeira = av.amostrar(b, 40, 10, seed=42)
+    usados = {x["id"] for x in primeira}
+    nova = av.amostrar(b, 30, 0, seed=7, excluir_ids=usados)
+    assert len(nova) == 30 and not {x["id"] for x in nova} & usados
+    assert all(x["sigla_tipo"] != "PDL" for x in nova)
+    assert nova == av.amostrar(b, 30, 0, seed=7, excluir_ids=usados)
+
+
+def test_ids_de_csv_le_varios_ficheiros(tmp_path):
+    a, b = tmp_path / "a.csv", tmp_path / "b.csv"
+    a.write_text("id,x\n1,a\n2,b\n", encoding="utf-8-sig")
+    b.write_text("id,x\n2,c\n9,d\n", encoding="utf-8-sig")
+    assert av.ids_de_csv([a, b]) == {1, 2, 9}
