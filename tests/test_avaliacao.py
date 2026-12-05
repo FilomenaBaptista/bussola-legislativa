@@ -143,9 +143,7 @@ def test_comparar_acuracia_por_tipo_faixa_e_itens_que_mudaram():
     assert por[(0.05, float("inf"))]["v1"] == (0, 1) and por[(0.05, float("inf"))][
         "v2"
     ] == (1, 1)
-    assert [x["id"] for x in r["mudaram"]] == [2, 3] or [
-        x["id"] for x in r["mudaram"]
-    ] == [3]
+    assert [x["id"] for x in r["mudaram"]] == [3]  # só o 3 trocou de tema
     assert r["confusoes"] == {("Edu", "Saúde"): 1}
 
 

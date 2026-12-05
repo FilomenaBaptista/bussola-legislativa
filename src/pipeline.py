@@ -126,6 +126,20 @@ def construir_parser() -> argparse.ArgumentParser:
     am.add_argument("--pdl", type=int, default=10)
     am.add_argument("--seed", type=int, default=av.SEED_PADRAO)
     am.add_argument(
+        "--excluir",
+        type=Path,
+        nargs="+",
+        default=[],
+        metavar="CSV",
+        help="CSVs de amostras anteriores: os seus ids não se repetem",
+    )
+    am.add_argument(
+        "--saida",
+        type=Path,
+        default=None,
+        help="por defeito data/avaliacao/amostra.csv",
+    )
+    am.add_argument(
         "--sobrescrever", action="store_true", help="substitui um CSV existente"
     )
     sub.add_parser("load", help="carrega data/processado/ e temas.yaml no Postgres")
@@ -700,9 +714,10 @@ def gerar_amostra(args: argparse.Namespace, cfg: Config) -> int:
         linhas = pg.ler_classificadas(conn)
     finally:
         conn.close()
-    amostra = av.amostrar(linhas, args.nao_pdl, args.pdl, args.seed)
+    excluidos = av.ids_de_csv(args.excluir)
+    amostra = av.amostrar(linhas, args.nao_pdl, args.pdl, args.seed, excluidos)
     destino = av.gravar_csv(
-        cfg.avaliacao_dir / "amostra.csv", amostra, args.sobrescrever
+        args.saida or cfg.avaliacao_dir / "amostra.csv", amostra, args.sobrescrever
     )
     por_tipo = Counter(x["sigla_tipo"] for x in amostra)
     log.info(

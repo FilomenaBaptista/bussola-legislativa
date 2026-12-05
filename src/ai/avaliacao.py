@@ -11,13 +11,29 @@ SEED_PADRAO = 42
 COLUNAS = ["id", "sigla_tipo", "ementa", "tema", "score", "margem", "tema_correto"]
 
 
+def ids_de_csv(caminhos: list[Path]) -> set[int]:
+    """Ids já usados noutras amostras (coluna `id`), para não os repetir."""
+    ids: set[int] = set()
+    for c in caminhos:
+        with Path(c).open(encoding="utf-8-sig", newline="") as f:
+            ids |= {int(r["id"]) for r in csv.DictReader(f)}
+    return ids
+
+
 def amostrar(
-    linhas: list[dict[str, Any]], n_nao_pdl: int, n_pdl: int, seed: int = SEED_PADRAO
+    linhas: list[dict[str, Any]],
+    n_nao_pdl: int,
+    n_pdl: int,
+    seed: int = SEED_PADRAO,
+    excluir_ids: set[int] | None = None,
 ) -> list[dict[str, Any]]:
     """`n_nao_pdl` de PL/PLP/PEC/MPV + `n_pdl` de PDL, sem repetição. A seed fixa torna
     o resultado reprodutível; a ordem final é embaralhada para não revelar o tipo."""
     rng = random.Random(seed)
-    ordenadas = sorted(linhas, key=lambda x: x["id"])
+    excluir_ids = excluir_ids or set()
+    ordenadas = sorted(
+        (x for x in linhas if x["id"] not in excluir_ids), key=lambda x: x["id"]
+    )
     pdl = [x for x in ordenadas if x["sigla_tipo"] == "PDL"]
     outras = [x for x in ordenadas if x["sigla_tipo"] != "PDL"]
     if len(pdl) < n_pdl or len(outras) < n_nao_pdl:
