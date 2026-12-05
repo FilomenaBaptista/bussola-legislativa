@@ -1,0 +1,45 @@
+name: pipeline-diario
+
+on:
+  schedule:
+    - cron: "0 9 * * *"   # 09:00 UTC = 06:00 em Brasília (America/Sao_Paulo, UTC-3)
+  workflow_dispatch:
+
+# nunca duas execuções ao mesmo tempo (o bloqueio por ficheiro só vale dentro de um runner)
+concurrency:
+  group: pipeline-diario
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Pipeline incremental
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        # um código de saída diferente de 0 falha o job
+        run: python -m src.pipeline run --incremental
+
+      - name: Guardar o raw como artefacto
+        if: always()   # também quando o pipeline falha: ajuda a diagnosticar
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-${{ github.run_id }}
+          path: data/raw
+          retention-days: 30
+          if-no-files-found: ignore
