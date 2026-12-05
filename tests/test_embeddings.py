@@ -216,3 +216,38 @@ def test_erro_429_mostra_o_code_curto_mas_nunca_texto_livre():
             "k", MODELO, cliente=sdk_que_falha("sk-SEGREDO com espaços", "sk-SEGREDO")
         ).gerar(["a"])
     assert "SEGREDO" not in str(info.value) and "code=" not in str(info.value)
+
+
+def test_embeber_pendentes_nunca_recalcula_o_que_ja_tem_embedding():
+    sdk = FalsoSdk(tokens=7)
+    cliente = emb.ClienteEmbeddings("k", MODELO, cliente=sdk)
+    gravado = [9.0] * emb.DIMENSOES
+    props = [
+        {"id": 1, "ementa": "primeira\xa0ementa", "embedding": None},
+        {"id": 2, "ementa": "já embebida", "embedding": gravado},
+        {"id": 3, "ementa": "terceira", "embedding": None},
+    ]
+    vetores, tokens = emb.embeber_pendentes(props, cliente)
+    assert sdk.chamadas == [(MODELO, ["primeira ementa", "terceira"])]  # só 2 vão à API
+    assert vetores[1] is gravado and tokens == 7
+    assert (
+        vetores[0][0] == 1.0 and vetores[2][0] == 2.0
+    )  # alinhados com as linhas certas
+
+
+def test_embeber_pendentes_sem_trabalho_nao_chama_a_api():
+    sdk = FalsoSdk()
+    cliente = emb.ClienteEmbeddings("k", MODELO, cliente=sdk)
+    v = [1.0] * emb.DIMENSOES
+    vetores, tokens = emb.embeber_pendentes(
+        [{"id": 1, "ementa": "x", "embedding": v}], cliente
+    )
+    assert sdk.chamadas == [] and tokens == 0 and vetores == [v]
+
+
+def test_embeber_pendentes_trunca_ementas_gigantes_so_no_texto_enviado():
+    sdk = FalsoSdk()
+    cliente = emb.ClienteEmbeddings("k", MODELO, cliente=sdk)
+    props = [{"id": 1, "ementa": "a" * 50, "embedding": None}]
+    emb.embeber_pendentes(props, cliente, max_caracteres=10)
+    assert sdk.chamadas[0][1] == ["a" * 10] and props[0]["ementa"] == "a" * 50

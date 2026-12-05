@@ -39,3 +39,24 @@ def classificar(
     O limiar (abaixo dele -> "Outros") é aplicado à parte."""
     sim = similaridades(emb_props, emb_temas)
     return sim.argmax(axis=1), sim.max(axis=1)
+
+
+def classificar_com_margem(
+    emb_props: np.ndarray, emb_temas: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(tema, score, margem) por proposição; margem = score do 1.º menos o do 2.º."""
+    sim = similaridades(emb_props, emb_temas)
+    _, scores = top_k(sim, 2)
+    margem = scores[:, 0] - scores[:, 1] if scores.shape[1] > 1 else scores[:, 0]
+    return sim.argmax(axis=1), sim.max(axis=1), margem
+
+
+PERCENTIS = (0, 5, 10, 25, 50, 75, 90, 95, 100)
+
+
+def percentis(valores, pontos: tuple[int, ...] = PERCENTIS) -> dict[int, float]:
+    """Percentis de uma amostra (interpolação linear). Vazia -> {}."""
+    v = np.asarray(list(valores), dtype=np.float64)
+    if v.size == 0:
+        return {}
+    return {p: float(np.percentile(v, p)) for p in pontos}

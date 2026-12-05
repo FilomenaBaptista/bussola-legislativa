@@ -61,3 +61,70 @@ def test_vetor_nulo_e_dimensoes_diferentes_sao_recusados():
 def test_parse_vetor_do_formato_pgvector():
     assert pg.parse_vetor("[0.5,-1,2.25e-3]") == [0.5, -1.0, 0.00225]
     assert pg.parse_vetor(" [1] ") == [1.0]
+
+
+def test_margem_e_a_diferenca_entre_o_1_e_o_2_tema():
+    props = np.array([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.9, 1.0, 0.0]])
+    idx, score, margem = cls.classificar_com_margem(props, TEMAS)
+    assert idx.tolist() == [0, 0, 1]  # empate exato vai para o primeiro
+    assert margem[0] == pytest.approx(1.0)  # 1.0 - 0.0
+    assert margem[1] == pytest.approx(0.0)  # empate
+    assert 0 < margem[2] < 0.1  # quase empate
+    assert (margem >= 0).all() and (margem <= score + 1e-12).all()
+
+
+def test_margem_com_um_so_tema_e_o_proprio_score():
+    _, score, margem = cls.classificar_com_margem(
+        np.array([[1.0, 1.0]]), np.array([[1.0, 0.0]])
+    )
+    assert margem[0] == pytest.approx(score[0])
+
+
+def test_percentis():
+    p = cls.percentis(range(101))
+    assert p[0] == 0 and p[50] == 50 and p[100] == 100 and p[95] == pytest.approx(95)
+    assert cls.percentis([]) == {}
+
+
+def test_sql_de_gravacao_so_toca_em_proposicoes_sem_tema():
+    sql = pg.SQL_GRAVAR_CLASSIFICACAO
+    assert "WHERE p.id = v.id AND p.tema_id IS NULL" in sql  # nunca sobrescreve
+    assert "VALUES %s" in sql and "RETURNING p.id" in sql
+    assert not any(p in sql.upper() for p in ("DROP", "TRUNCATE", "DELETE"))
+    for col in (
+        "tema_id",
+        "tema_score",
+        "tema_margem",
+        "embedding",
+        "classificado_em",
+        "modelo_embedding",
+    ):
+        assert col in sql
+
+
+def test_gravar_classificacoes_conta_as_linhas_realmente_gravadas(monkeypatch):
+    import contextlib
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def cursor(self):
+            return contextlib.nullcontext()
+
+    chamadas = {}
+
+    def falso(cur, sql, linhas, template, page_size, fetch):
+        chamadas.update(sql=sql, template=template, page_size=page_size, fetch=fetch)
+        return [
+            (l[0],) for l in linhas[:2]
+        ]  # a base só aceitou 2 (as outras já tinham tema)
+
+    monkeypatch.setattr(pg, "execute_values", falso)
+    linhas = [(i, 1, 0.5, 0.1, "[0.1]", "m") for i in range(3)]
+    assert pg.gravar_classificacoes(Conn(), linhas) == 2
+    assert chamadas["page_size"] == 3 and chamadas["fetch"] is True
+    assert pg.gravar_classificacoes(Conn(), []) == 0
