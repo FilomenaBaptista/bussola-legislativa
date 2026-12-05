@@ -507,6 +507,38 @@ def contagens(conn) -> dict[str, int]:
 # ---------------------------------------------------------------- ingestao_log
 
 
+def ultima_carga(conn) -> date | None:
+    """Dia (Brasília) da última carga concluída com sucesso, segundo `ingestao_log`."""
+    with conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT max((terminado_em AT TIME ZONE 'America/Sao_Paulo')::date) "
+            "FROM ingestao_log WHERE etapa = 'load' AND estado = 'ok'"
+        )
+        return cur.fetchone()[0]
+
+
+def contar_alertas_pendentes(conn) -> int:
+    with conn, conn.cursor() as cur:
+        cur.execute("SELECT count(*) FROM vw_alertas_pendentes")
+        return cur.fetchone()[0]
+
+
+SQL_MARCAR_ALERTADAS = (
+    "UPDATE proposicoes SET alertado_em = now() "
+    "WHERE id = ANY(%s) AND alertado_em IS NULL RETURNING id"
+)
+
+
+def marcar_alertadas(conn, ids: list[int]) -> list[int]:
+    """Preenche `alertado_em` nas proposições ainda não alertadas; devolve as marcadas.
+    Idempotente: repetir não altera as que já têm data."""
+    if not ids:
+        return []
+    with conn, conn.cursor() as cur:
+        cur.execute(SQL_MARCAR_ALERTADAS, (list(ids),))
+        return sorted(i for (i,) in cur.fetchall())
+
+
 def registar_log(
     conn,
     *,
