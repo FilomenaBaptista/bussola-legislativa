@@ -128,3 +128,62 @@ def test_gravar_classificacoes_conta_as_linhas_realmente_gravadas(monkeypatch):
     assert pg.gravar_classificacoes(Conn(), linhas) == 2
     assert chamadas["page_size"] == 3 and chamadas["fetch"] is True
     assert pg.gravar_classificacoes(Conn(), []) == 0
+
+
+def _prop(i, vetor, tema_id=None, score=None, margem=None):
+    return {
+        "id": i,
+        "vetor": vetor,
+        "tema_id": tema_id,
+        "score": score,
+        "margem": margem,
+    }
+
+
+def test_reclassificar_devolve_so_o_que_muda_e_e_idempotente():
+    ids = [10, 20, 30]
+    props = [
+        _prop(
+            1, [1.0, 0.1, 0.0], tema_id=10
+        ),  # tema certo, mas score/margem desatualizados
+        _prop(2, [0.0, 1.0, 0.0], tema_id=10),  # tema errado: passa a 20
+    ]
+    mud = cls.reclassificar(props, ids, TEMAS)
+    assert [(m[0], m[1]) for m in mud] == [(1, 10), (2, 20)]
+    # aplica o resultado e volta a correr: nada a mudar
+    por_id = {m[0]: m for m in mud}
+    aplicadas = [
+        _prop(
+            p["id"],
+            p["vetor"],
+            por_id[p["id"]][1],
+            por_id[p["id"]][2],
+            por_id[p["id"]][3],
+        )
+        for p in props
+    ]
+    assert cls.reclassificar(aplicadas, ids, TEMAS) == []
+
+
+def test_reclassificar_com_novos_embeddings_de_temas_muda_o_tema():
+    ids = [10, 20, 30]
+    p = _prop(1, [1.0, 0.0, 0.0])
+    (m,) = cls.reclassificar([p], ids, TEMAS)
+    p.update(tema_id=m[1], score=m[2], margem=m[3])
+    assert m[1] == 10 and cls.reclassificar([p], ids, TEMAS) == []
+    novos_temas = np.array(
+        [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    )  # temas 10 e 20 trocam
+    (m2,) = cls.reclassificar([p], ids, novos_temas)
+    assert m2[1] == 20
+
+
+def test_reclassificar_sem_propostas_e_vazio():
+    assert cls.reclassificar([], [1], TEMAS) == []
+
+
+def test_sql_de_atualizacao_nao_toca_em_embedding_nem_modelo():
+    sql = pg.SQL_ATUALIZAR_CLASSIFICACAO
+    assert "embedding" not in sql and "modelo" not in sql
+    assert "tema_id = v.tema_id" in sql and "tema_margem = v.margem" in sql
+    assert not any(p in sql.upper() for p in ("DROP", "TRUNCATE", "DELETE"))

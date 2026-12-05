@@ -60,3 +60,35 @@ def percentis(valores, pontos: tuple[int, ...] = PERCENTIS) -> dict[int, float]:
     if v.size == 0:
         return {}
     return {p: float(np.percentile(v, p)) for p in pontos}
+
+
+TOLERANCIA = 1e-6  # score/margem gravados são REAL (float32)
+
+
+def reclassificar(
+    props: list[dict], tema_ids: list[int], emb_temas: np.ndarray
+) -> list[tuple[int, int, float, float]]:
+    """Recalcula tema, score e margem com os embeddings já gravados (sem API).
+
+    `props`: dicts com id, vetor e os valores atuais (tema_id, score, margem).
+    Devolve `(id, tema_id, score, margem)` só das linhas que realmente mudam, por
+    isso uma segunda execução sobre os mesmos dados devolve lista vazia.
+    """
+    if not props:
+        return []
+    idx, scores, margens = classificar_com_margem(
+        np.array([p["vetor"] for p in props]), emb_temas
+    )
+    mudancas = []
+    for p, i, s, m in zip(props, idx, scores, margens, strict=True):
+        novo_tema = tema_ids[int(i)]
+        igual = (
+            p["tema_id"] == novo_tema
+            and p["score"] is not None
+            and p["margem"] is not None
+            and abs(p["score"] - s) <= TOLERANCIA
+            and abs(p["margem"] - m) <= TOLERANCIA
+        )
+        if not igual:
+            mudancas.append((p["id"], novo_tema, float(s), float(m)))
+    return mudancas
