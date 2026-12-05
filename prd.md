@@ -71,8 +71,9 @@ Dois analistas leem o site da Câmara manualmente para montar um relatório sema
 
 ### IA
 - **RF11** Gerar embedding da ementa de cada proposição (`text-embedding-3-small`).
-- **RF12** Gerar embeddings de ~10 temas descritos de forma rica.
+- **RF12** Gerar embeddings dos 17 temas (ver §8), descritos de forma rica; só se recalculam se a descrição mudar.
 - **RF13** Classificar por similaridade de cosseno; gravar `tema_id`, `tema_score` na tabela `proposicoes`.
+- **RF13a** Gravar `tema_margem` (score do 1.º tema menos o do 2.º) e `tema_confianca`: **alta** se margem ≥ 0,05, **media** se 0,02 ≤ margem < 0,05, **baixa** se margem < 0,02 (limiares configuráveis em `CONFIANCA_ALTA_MARGEM` e `CONFIANCA_MEDIA_MARGEM`). Alertas e relatórios devem mostrar o nível, e a revisão humana prioriza a confiança baixa.
 - **RF14** Processar apenas proposições ainda não classificadas (custo controlado).
 - **RF15** Registar tokens/custo estimado por execução.
 
@@ -100,7 +101,7 @@ Saúde · Tributário · Trabalho e Previdência · Tecnologia e IA · Meio Ambi
 
 > **Achado (backfill de 04/11 a 03/12/2026, 683 proposições):** 299 PDL "Aprova o ato que…" são atos de radiodifusão (outorga, renovação, autorização), ou seja **44% do corpus** e 93% dos PDL; 208 deram entrada no mesmo dia (12/11, PDL n.º 1036–1243). Sem um tema próprio iriam para "Outros" ou, pior, para "Tecnologia e IA" (as ementas dizem "em tecnologia digital"). Daí "Comunicações e Radiodifusão". Os outros quatro temas novos cobrem lacunas vistas nas ementas sem tema: tratados internacionais (PDL "Aprova o texto do Acordo…"), homenagens e datas comemorativas, regras eleitorais e transparência, e organização do serviço público. Detalhe e números no `spec.md` §17.
 
-> Cada tema recebe uma descrição de 1–2 frases para gerar um embedding mais discriminativo. Definir limiar mínimo de similaridade; abaixo dele → "Outros".
+> Cada tema recebe uma descrição para gerar um embedding mais discriminativo. **Na v1 não se aplica limiar de similaridade**: o score absoluto separa mal acertos e erros, por isso grava-se sempre o tema de maior score com um nível de confiança baseado na margem (RF13a). Avaliação manual (v1 → v2, 80 proposições rotuladas) em `docs/avaliacao.md`.
 
 ## 9. Indicadores (KPIs analíticos)
 
@@ -109,7 +110,7 @@ Saúde · Tributário · Trabalho e Previdência · Tecnologia e IA · Meio Ambi
 - Partidos com mais votações/participação
 - Deputados mais ativos (autoria de proposições)
 - Top despesas da cota parlamentar por categoria/deputado (sobre `valor_documento`)
-- Cobertura da classificação (% classificadas) e custo médio por proposição
+- Cobertura da classificação (% classificadas), distribuição por nível de confiança e custo médio por proposição
 
 ## 10. Plano por fases
 

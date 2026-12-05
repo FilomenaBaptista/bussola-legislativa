@@ -220,6 +220,7 @@ CREATE TABLE proposicoes (
     tema_id            INTEGER REFERENCES temas(id),
     tema_score         REAL,
     tema_margem        REAL,                    -- score do 1.º tema menos o do 2.º (sql/06)
+    tema_confianca     TEXT CHECK (tema_confianca IN ('alta','media','baixa')),  -- pela margem (sql/07)
     embedding          vector(1536),
     classificado_em    TIMESTAMPTZ,
     modelo_embedding   TEXT,
@@ -315,7 +316,9 @@ CREATE INDEX idx_despesas_dep    ON despesas (deputado_id, ano, mes);
 4. Calcular similaridade de cosseno com cada tema
 5. Atribuir o tema de maior similaridade; se `score < LIMIAR` → tema "Outros"
    (**o limiar ainda não está definido**: a primeira classificação grava sempre o tema de maior score e o limiar será decidido a partir da distribuição de scores e margens)
-6. Gravar `tema_id`, `tema_score`, `tema_margem` (score do 1.º tema menos o do 2.º; acrescentada porque o teste com 10 ementas mostrou margens de 0,004 a 0,03 em ementas ambíguas), `embedding`, `classificado_em`, `modelo_embedding`
+6. Gravar `tema_id`, `tema_score`, `tema_margem` (score do 1.º tema menos o do 2.º; acrescentada porque o teste com 10 ementas mostrou margens de 0,004 a 0,03 em ementas ambíguas), `tema_confianca` (ver abaixo), `embedding`, `classificado_em`, `modelo_embedding`
+
+   **Nível de confiança** (`tema_confianca`, derivado da margem, sem chamadas à API): `alta` se margem ≥ 0,05; `media` se 0,02 ≤ margem < 0,05; `baixa` se margem < 0,02. Os limiares são configuráveis (`CONFIANCA_ALTA_MARGEM`, `CONFIANCA_MEDIA_MARGEM`) e `classify` e `reclassify` preenchem-no. Escolhido porque, na avaliação manual, a margem separa acertos de erros muito melhor do que o score (ver `docs/avaliacao.md`). **Não há limiar de score → "Outros" na v1**: grava-se sempre o tema de maior score.
 
 ### 8.2 Cosseno
 
@@ -331,7 +334,7 @@ def classificar(emb_props: np.ndarray, emb_temas: np.ndarray):
 
 > Alternativa: fazer o cálculo em SQL com `pgvector` (`1 - (embedding <=> t.embedding)`).
 
-> **Alterações ao modelo (Etapa 4):** `temas.descricao_hash` (`sql/05`: só recalcula o embedding de um tema se o texto ou o modelo mudar) e `proposicoes.tema_margem` (`sql/06`). O texto enviado à API é normalizado (` ` e espaços repetidos → um espaço); a ementa guardada não muda.
+> **Alterações ao modelo (Etapa 4):** `temas.descricao_hash` (`sql/05`: só recalcula o embedding de um tema se o texto ou o modelo mudar), `proposicoes.tema_margem` (`sql/06`) e `proposicoes.tema_confianca` (`sql/07`). As views que dependem das colunas de IA estão em `sql/08`. O texto enviado à API é normalizado (`\xa0` e espaços repetidos → um espaço); a ementa guardada não muda.
 
 ### 8.3 Controlo de custo
 
@@ -343,8 +346,9 @@ def classificar(emb_props: np.ndarray, emb_temas: np.ndarray):
 ### 8.4 Avaliação da qualidade
 
 - Rotular manualmente ~50 proposições e medir acurácia/matriz de confusão
-- Ajustar descrições dos temas e o limiar com base nos erros
+- Ajustar descrições dos temas com base nos erros (o limiar de score não foi adotado: ver §8.1 passo 6)
 - Registar a avaliação no README (mostra que a IA não é decoração)
+- **Feito (v1 → v2):** amostra 1 de 50 (40 não-PDL + 10 PDL, seed 42) e amostra 2 independente de 30 não-PDL (seed 7). Não-PDL combinados (n=70): 68,6% → 74,3% (IC 95% 63–83%); por margem (v2): < 0,02 → 40%, 0,02–0,05 → 78%, ≥ 0,05 → 94%. Metodologia, tabelas, limitações e melhorias futuras em **`docs/avaliacao.md`**.
 
 ### 8.5 Variante B (opcional) — resumo executivo
 
@@ -404,7 +408,9 @@ CAMARA_API_BASE=https://dadosabertos.camara.leg.br/api/v2
 JANELA_DIAS=7
 TIPOS_PROPOSICAO=PL,PLP,PEC,PDL,MPV
 MESES_DESPESAS=2
-LIMIAR_SIMILARIDADE=0.30
+LIMIAR_SIMILARIDADE=0.30          # não usado na v1 (ver §8.1 passo 6)
+CONFIANCA_ALTA_MARGEM=0.05
+CONFIANCA_MEDIA_MARGEM=0.02
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 ```
@@ -433,16 +439,19 @@ python -m src.pipeline run       --incremental      # tudo em sequência
 - `ingestao_log` por etapa
 - Views de qualidade: cobertura de classificação, quarentena por dia
 
-## 14. Views de indicadores (`sql/03_views_indicadores.sql`)
+## 14. Views de indicadores (`sql/03_views_indicadores.sql` e `sql/08_views_confianca.sql`)
 
 ```sql
+-- definida em sql/08 (depende de colunas de IA): + sigla_tipo e confianca
 CREATE VIEW vw_proposicoes_por_tema_semana AS
 SELECT date_trunc('week', p.data_apresentacao)::date AS semana,
        t.nome AS tema,
-       count(*) AS total
+       count(*) AS total,
+       p.sigla_tipo,
+       p.tema_confianca AS confianca
 FROM proposicoes p
 JOIN temas t ON t.id = p.tema_id
-GROUP BY 1, 2;
+GROUP BY 1, 2, 4, 5;
 
 CREATE VIEW vw_top_despesas_deputado AS
 SELECT d.nome, sum(x.valor_documento) AS total   -- valor_liquido tem sinal anómalo (§17)
@@ -450,9 +459,13 @@ FROM despesas x
 JOIN deputados d ON d.id = x.deputado_id
 GROUP BY d.nome;
 
+-- definida em sql/08: + % por nível de confiança (somam 100 entre as classificadas)
 CREATE VIEW vw_qualidade_classificacao AS
-SELECT count(*) FILTER (WHERE tema_id IS NOT NULL) * 100.0 / count(*) AS pct_classificadas,
-       avg(tema_score) AS score_medio
+SELECT count(*) FILTER (WHERE tema_id IS NOT NULL) * 100.0 / NULLIF(count(*), 0) AS pct_classificadas,
+       avg(tema_score) AS score_medio,
+       count(*) FILTER (WHERE tema_confianca = 'alta')  * 100.0 / NULLIF(count(*) FILTER (WHERE tema_id IS NOT NULL), 0) AS pct_confianca_alta,
+       count(*) FILTER (WHERE tema_confianca = 'media') * 100.0 / NULLIF(count(*) FILTER (WHERE tema_id IS NOT NULL), 0) AS pct_confianca_media,
+       count(*) FILTER (WHERE tema_confianca = 'baixa') * 100.0 / NULLIF(count(*) FILTER (WHERE tema_id IS NOT NULL), 0) AS pct_confianca_baixa
 FROM proposicoes;
 ```
 
