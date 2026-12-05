@@ -160,3 +160,36 @@ def test_parser_classify_modos_exclusivos_e_amostra():
         p.parse_args(["classify", "--limite", "10", "--tudo"])  # exclusivos
     am = p.parse_args(["amostra"])
     assert (am.nao_pdl, am.pdl, am.seed, am.sobrescrever) == (40, 10, 42, False)
+
+
+def test_amostra_existente_da_erro_2_sem_traceback_nem_alterar_o_ficheiro(
+    tmp_path, monkeypatch
+):
+    from tests.test_executar import cfg as cfg_base
+
+    destino = tmp_path / "avaliacao" / "amostra.csv"
+    destino.parent.mkdir()
+    destino.write_text("preenchido", encoding="utf-8")
+    c = cfg_base(tmp_path)
+    object.__setattr__(c, "avaliacao_dir", destino.parent)
+
+    class Ligacao:
+        def close(self):
+            pass
+
+    linhas = [
+        {
+            "id": i,
+            "sigla_tipo": "PDL" if i < 3 else "PL",
+            "ementa": "x",
+            "tema": "t",
+            "score": 0.5,
+            "margem": 0.1,
+        }
+        for i in range(60)
+    ]
+    monkeypatch.setattr(pipeline.pg, "conectar", lambda url: Ligacao())
+    monkeypatch.setattr(pipeline.pg, "ler_classificadas", lambda conn: linhas)
+    monkeypatch.setattr(pipeline, "carregar_config", lambda: c)
+    assert pipeline.main(["amostra", "--nao-pdl", "5", "--pdl", "2"]) == 2
+    assert destino.read_text(encoding="utf-8") == "preenchido"

@@ -662,6 +662,7 @@ def main(argv: list[str] | None = None) -> int:
     except (
         ValueError,
         FileNotFoundError,
+        FileExistsError,
         pg.ErroLigacao,
         pg.ErroCarga,
         emb.ErroEmbeddings,
